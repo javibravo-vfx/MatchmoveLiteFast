@@ -49,7 +49,7 @@ jobs:
             if ($mode -eq "guided") { $arguments += @("--guide", ('"' + (Join-Path $fixture "guide.json") + '"')) }
             $p = Start-Process $exe -ArgumentList $arguments -Wait -PassThru
             Get-Content $log
-            if ($p.ExitCode -ne 0) { throw "$mode solve failed" }
+            if ($p.ExitCode -ne 0) { throw "$mode solve failed (exit $($p.ExitCode))" }
             $j = Get-Content (Join-Path $result "cameras.json") -Raw | ConvertFrom-Json
             if ($j.report.registered -ne 10 -or $j.report.sparse_points -lt 100) { throw "$mode reconstruction incomplete" }
             if ($mode -eq "guided" -and $j.frames[0].camera.params[0] -ne 720) { throw "Guided focal changed" }

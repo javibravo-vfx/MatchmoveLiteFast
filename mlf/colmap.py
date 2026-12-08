@@ -127,7 +127,13 @@ def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False):
                         reader_options=reader,device=device)
     print("Matching features", flush=True)
     match = pc.match_sequential if sequential else pc.match_exhaustive
-    match(db,device=device)
+    # Avoid the native approximate CPU matcher on Windows; exact matching is
+    # stable and sufficient for sparse shot reconstruction.
+    matching = pc.FeatureMatchingOptions()
+    matching.num_threads = 4
+    if cpu or not pc.has_cuda:
+        matching.sift.cpu_brute_force_matcher = True
+    match(db,matching_options=matching,device=device)
     opts = pc.IncrementalPipelineOptions()
     opts.min_model_size = min(10,len(frames))
     if guide:
