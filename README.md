@@ -1,8 +1,17 @@
 # Matchmove Lite Fast
 
+<img src="assets/logo.svg" width="100" alt="Matchmove Lite Fast logo">
+
 **Local camera tracking and scene reconstruction for VFX.**
 
-Early development prototype (0.1.0). A working sparse structure-from-motion pipeline; not yet a production-ready matchmoving application or a neural solver.
+Early development prototype (0.1.1). A working sparse structure-from-motion pipeline; not yet a production-ready matchmoving application or a neural solver.
+
+## Windows portable
+
+Download the latest ZIP from [Releases](https://github.com/javibravo-vfx/MatchmoveLiteFast/releases/latest).
+Extract it to a writable folder and run `MatchmoveLiteFast/MatchmoveLiteFast.exe`. No installer, Python installation, registry entries or versioned inner directory. Keep the runtime next to the executable. Settings stay in `data/`.
+
+Use **Check for updates…** in the app to download newer stable releases, verify the official asset SHA-256, restart and retain only the previous successful version in `.previous/`. Source plates, project output and settings are not replaced. Opt-in automatic update checks are available. The Windows package currently contains the geometric solver only.
 
 ## Two independent modes
 
@@ -52,7 +61,7 @@ Both modes were executed using PyCOLMAP 4.2.1 on a synthetic sequence of 10 fram
 
 ## Roadmap
 
-1. Windows GUI, preview and visual reprojection checks; native 3D Camera Pin / Nuke / Max interchange.
+1. 2D/3D preview and visual reprojection checks; native 3D Camera Pin / Nuke / Max interchange.
 2. Neural initialization and comparison: VGGT Commercial, MapAnything Apache, DA3 Base. Keep the geometric solver and optional calibrated-camera workflow.
 3. Dense geometry, masks, scale/origin control, mesh and Gaussian Splatting; per-frame error diagnostics and lens/STMap export.
 4. Long sequences, job cancellation, portable packaging, model downloads on demand.

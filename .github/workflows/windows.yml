@@ -1,0 +1,72 @@
+name: Windows portable release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install and test
+        run: |
+          python -m pip install -e ".[exr]" pyinstaller
+          python -m unittest discover -s tests -v
+      - name: Build Windows portable
+        run: python scripts/package_windows.py
+      - name: Smoke test bundled executable
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "dist/verify/MatchmoveLiteFast.exe").Path
+          $result = Join-Path $env:RUNNER_TEMP "mlf-smoke.txt"
+          $p = Start-Process $exe -ArgumentList "--self-test", "`"$result`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0 -or !(Test-Path $result)) { throw "Portable smoke test failed" }
+          $version = (python -c "from mlf import __version__; print(__version__)").Trim()
+          if ((Get-Content $result -Raw).Trim() -ne $version) { throw "Version mismatch" }
+          "APP_VERSION=$version" >> $env:GITHUB_ENV
+          if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$version") { throw "Tag/version mismatch" }
+      - name: Test automatic and guided packaged solves
+        shell: pwsh
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP "mlf-test"
+          python scripts/synthetic_fixture.py $fixture
+          $exe = (Resolve-Path "dist/verify/MatchmoveLiteFast.exe").Path
+          foreach ($mode in @("automatic", "guided")) {
+            $log = Join-Path $fixture "$mode.log"
+            $plates = Join-Path $fixture "plates"
+            $result = Join-Path $fixture $mode
+            $arguments = @("--worker", "`"$log`"", "`"$plates`"", "`"$result`"", "--cpu", "--stills")
+            if ($mode -eq "guided") { $arguments += @("--guide", ('"' + (Join-Path $fixture "guide.json") + '"')) }
+            $p = Start-Process $exe -ArgumentList $arguments -Wait -PassThru
+            Get-Content $log
+            if ($p.ExitCode -ne 0) { throw "$mode solve failed" }
+            $j = Get-Content (Join-Path $result "cameras.json") -Raw | ConvertFrom-Json
+            if ($j.report.registered -ne 10 -or $j.report.sparse_points -lt 100) { throw "$mode reconstruction incomplete" }
+            if ($mode -eq "guided" -and $j.frames[0].camera.params[0] -ne 720) { throw "Guided focal changed" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MatchmoveLiteFast-Windows-x64-Portable
+          path: dist/MatchmoveLiteFast_*_Windows_x64_Portable.zip
+      - name: Publish stable release if new version
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v$env:APP_VERSION"
+          $asset = "dist/MatchmoveLiteFast_$($env:APP_VERSION)_Windows_x64_Portable.zip"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) { Write-Host "Release already exists; not overwriting it."; exit 0 }
+          gh release create $tag $asset --target $env:GITHUB_SHA --title "Matchmove Lite Fast $env:APP_VERSION" --notes-file CHANGELOG.md
+          if ($LASTEXITCODE -ne 0) { throw "Release publication failed" }

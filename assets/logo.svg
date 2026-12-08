@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>Matchmove Lite Fast</title>
+  <g fill="none" stroke="#16C8EC" stroke-width="15" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="22" y="55" width="143" height="146" rx="17"/>
+    <path d="M165 99 233 62 V194 L165 157"/>
+  </g>
+  <g fill="none" stroke="#F4C443" stroke-width="15" stroke-linecap="round">
+    <circle cx="93.5" cy="128" r="35"/>
+    <path d="M93.5 93 V79 M93.5 163 V177 M58.5 128 H44.5 M128.5 128 H142.5"/>
+  </g>
+  <circle cx="93.5" cy="128" r="9" fill="#F4C443"/>
+</svg>
