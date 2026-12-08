@@ -1,5 +1,6 @@
 """External COLMAP backend; no bundled GPU runtime."""
 from pathlib import Path
+import json
 import shutil
 import subprocess
 import numpy as np
@@ -111,10 +112,29 @@ def select_model(candidates, frames, guide):
     return images,points,model
 
 
+def wide_baseline_pairs(frames):
+    """A bounded set of nonlocal pairs, in chronological proxy order."""
+    n=len(frames)
+    # Normal sequential matching includes neighbours and powers of two.
+    # Sample other separations, including near the shot's full baseline.
+    gaps=sorted({max(11,round((n-1)*f)) for f in (.25,.4,.55,.7,.85,1.0)
+                 if round((n-1)*f)>10})
+    pairs=[]
+    for gap in gaps:
+        stride=max(1,(n-gap)//20)
+        for a in sorted(set(range(0,n-gap,stride))|{n-gap-1}):
+            pairs.append((frames[a]["proxy"],frames[a+gap]["proxy"]))
+    return pairs
+
+
+def usable_models(models):
+    return any(m.num_reg_images()>=2 and m.num_points3D()>0 for m in models.values())
+
+
 def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False, progress=None):
     """Use the Python binding, with CPU fallback when CUDA is not installed."""
     import pycolmap as pc
-    from .progress import native_logging
+    from .progress import native_logging, matching_diagnostics
     native_logging(pc,job)
     device = pc.Device.cpu if cpu else pc.Device.auto
     device_label="CPU" if cpu or not pc.has_cuda else "CUDA available (auto)"
@@ -150,7 +170,7 @@ def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False, progress
         if guide.lock_focal:
             with pc.Database.open(db) as database:
                 opts.constant_cameras = {c.camera_id for c in database.read_all_cameras()}
-    if progress:progress.emit("Solving cameras")
+    if progress:progress.emit("Solving cameras",attempt="Standard")
     print("Solving cameras", flush=True)
     count=0
     def initial():
@@ -161,10 +181,50 @@ def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False, progress
         nonlocal count
         count+=1
         if progress:progress.emit("Solving cameras",mapping_updates=count)
-    models = pc.incremental_mapping(db,job/"images",sparse,options=opts,
-                                    initial_image_pair_callback=initial,next_image_callback=registered)
+    def map_once(folder):
+        return pc.incremental_mapping(db,job/"images",folder,options=opts,
+                                      initial_image_pair_callback=initial,next_image_callback=registered)
+    models=map_once(sparse)
+    diagnostics={"initial":matching_diagnostics(db)}
+    if not usable_models(models) and guide is None:
+        # Do not start from scratch or generate fake camera data. Try a bounded
+        # set of more distant views and retain geometric verification.
+        pairs=wide_baseline_pairs(frames) if sequential else []
+        if pairs:
+            pairfile=job/"wide_pairs.txt"
+            pairfile.write_text("".join(f"{a} {b}\n" for a,b in pairs),encoding="utf-8")
+            if progress:progress.emit("Matching features",attempt="Wide-baseline retry",
+                                      matching="Selected wide-baseline",retry_pairs=len(pairs))
+            print(f"Retry: checking {len(pairs)} wide-baseline image pairs",flush=True)
+            pairing=pc.ImportedPairingOptions()
+            pairing.match_list_path=pairfile
+            pc.match_image_pairs(db,matching_options=matching,pairing_options=pairing,device=device)
+        diagnostics["retry"]=matching_diagnostics(db)
+        # COLMAP's normal initialization already relaxes the inlier and angle
+        # thresholds. Permit a smaller baseline while retaining robust geometry
+        # and the usual reprojection and triangulation filters.
+        opts.mapper.init_min_tri_angle=8.0
+        retry=job/"sparse_retry";retry.mkdir()
+        count=0
+        if progress:progress.emit("Solving cameras",attempt="Low-parallax retry",mapping_updates=0)
+        print("Retry: solving with a smaller minimum initial triangulation angle",flush=True)
+        models=map_once(retry)
+    diagnostics["reconstructed"]=usable_models(models)
+    (job/"solve_diagnostics.json").write_text(json.dumps(diagnostics,indent=2),encoding="utf-8")
+    if not diagnostics["reconstructed"]:
+        stat=diagnostics.get("retry",diagnostics["initial"])
+        verified=stat.get("verified_pairs",0)
+        best=stat.get("max_inliers",0)
+        counts=stat.get("geometry_config_counts",{})
+        planar=sum(counts.get(k,0) for k in ("planar","panoramic","planar_or_panoramic"))
+        hint=("Most verified pairs are planar or panoramic; translation may be insufficient."
+              if verified and planar>verified/2 else
+              "Possible low parallax, moving foreground or weak overlap.")
+        raise RuntimeError(f"No valid 3D camera reconstruction. {verified} verified pairs; best pair: {best} inliers. "
+                           f"{hint} See solve_diagnostics.json.")
     candidates=[]
     for idx, model in models.items():
+        if model.num_reg_images()<2 or not model.num_points3D():continue
         dest = job/f"model_{idx}"
         dest.mkdir()
         model.write_text(dest)

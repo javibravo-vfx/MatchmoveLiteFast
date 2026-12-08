@@ -178,6 +178,21 @@ class Window(QMainWindow):
         self.check_action=self.menu.addAction("Check for updates…",lambda:self.check(True))
         self.auto=QAction("Check for updates automatically",self,checkable=True)
         self.auto.setChecked(bool(self.prefs.get("automatic_updates",False)));self.auto.toggled.connect(self.save);self.menu.addAction(self.auto)
+        self.menu.addSeparator()
+        self.menu.addAction("About Matchmove Lite Fast…",self.about)
+
+    def about(self):
+        box=QMessageBox(self)
+        box.setWindowTitle("About Matchmove Lite Fast")
+        box.setIconPixmap(theme.app_icon().pixmap(64,64))
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(f"<h2>Matchmove Lite Fast</h2><p>Version {__version__} · Windows portable</p>"
+                    "<p>Camera Tracking + Matchmove + Scene Reconstruction</p>"
+                    "<p>Created by <b>Javi Bravo</b></p>"
+                    '<p>Powered by <a href="https://colmap.github.io/">COLMAP</a> / PyCOLMAP<br>'
+                    '<a href="https://github.com/javibravo-vfx/MatchmoveLiteFast">GitHub · Source &amp; releases</a></p>')
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.exec()
 
     def update_mode(self):
         enabled=self.mode.checkedId()==1
@@ -337,12 +352,14 @@ class Window(QMainWindow):
         parts=[]
         if phase in ("Preparing plates","Extracting features") and total and done is not None:parts.append(f"{done}/{total} frames")
         if state.get("device"):parts.append(state["device"])
+        if phase in ("Matching features","Solving cameras") and state.get("attempt"):parts.append(state["attempt"])
         if phase=="Matching features":
             parts.append(state.get("matching","")+" matching")
             if state.get("matched") is not None:
                 suffix=f"/{state['requested']*(state['requested']-1)//2:,}" if state.get("matching")=="Exhaustive" and state.get("requested",0)>1 else ""
                 parts.append(f"{state['matched']:,}{suffix} pairs stored")
             if state.get("verified") is not None:parts.append(f"{state['verified']:,} verified")
+            if state.get("retry_pairs") and state.get("attempt")=="Wide-baseline retry":parts.append(f"{state['retry_pairs']} candidate pairs")
         if phase=="Solving cameras" and state.get("mapping_updates") is not None:parts.append(f"{state['mapping_updates']} mapping updates (current model)")
         if phase in ("Exporting","Complete") and "registered" in state:parts.append(f"{state['registered']} registered · {state['points']:,} 3D points")
         if state.get("error"):parts.append(state["error"])

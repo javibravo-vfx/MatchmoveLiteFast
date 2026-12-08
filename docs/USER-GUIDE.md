@@ -70,3 +70,7 @@ python -m unittest discover -s tests -v
 ```
 
 References: [COLMAP](https://colmap.github.io/), [VGGT](https://github.com/facebookresearch/vggt), [MapAnything](https://github.com/facebookresearch/map-anything).
+
+### If automatic solving cannot initialize
+
+The solver tries a bounded set of wider-baseline frame pairs and a lower initial triangulation angle without extracting features again. If no valid sparse model is recovered, no camera is exported. See `solve_diagnostics.json` in the output directory for verified pair counts, maximum inliers, and geometry classifications. Pure rotation, static cameras, low parallax, and dominant moving foregrounds can prevent 3D reconstruction. A calibrated guide can help with lens estimation but cannot create missing parallax.

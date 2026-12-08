@@ -1,3 +1,10 @@
+## 0.1.4 — More resilient automatic solves
+
+- About dialog in Settings with version, author and source links.
+- Retry failed automatic sequence initialization with selected wider-baseline pairs, reusing extracted features; then attempt lower-parallax initialization.
+- Preserve geometry verification and report actual match/inlier statistics in solve_diagnostics.json rather than inventing missing cameras.
+- Show retry activity in the progress panel.
+
 ## 0.1.3 — Live tracking progress
 
 - Plate preview and sampled overlay of actual detected SIFT keypoints.

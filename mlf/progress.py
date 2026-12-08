@@ -56,6 +56,22 @@ def db_stats(path, with_preview=False):
     except (OSError,sqlite3.Error):return {}
 
 
+def matching_diagnostics(path):
+    """Snapshot real database counts after matching; not a camera-quality score."""
+    result={}
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=.25)) as db:
+            result["images"]=db.execute("SELECT count(*) FROM images").fetchone()[0]
+            result["images_with_features"]=db.execute("SELECT count(*) FROM keypoints WHERE rows>0").fetchone()[0]
+            result["matched_pairs"]=db.execute("SELECT count(*) FROM matches").fetchone()[0]
+            values=db.execute("SELECT count(*), coalesce(max(rows),0), coalesce(sum(rows>=50),0), coalesce(sum(rows>=100),0) FROM two_view_geometries WHERE rows>0").fetchone()
+            result.update(zip(("verified_pairs","max_inliers","pairs_with_50_inliers","pairs_with_100_inliers"),values))
+            names={0:"undefined",1:"degenerate",2:"calibrated",3:"uncalibrated",4:"planar",5:"panoramic",6:"planar_or_panoramic",7:"watermark",8:"multiple",9:"calibrated_rig"}
+            result["geometry_config_counts"]={names.get(k,str(k)):v for k,v in db.execute("SELECT config,count(*) FROM two_view_geometries WHERE rows>0 GROUP BY config")}
+    except (sqlite3.Error,OSError):pass
+    return result
+
+
 def preview_bytes(path,points=()):
     from PIL import Image, ImageDraw
     with Image.open(path) as im:

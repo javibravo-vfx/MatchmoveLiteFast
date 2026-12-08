@@ -15,7 +15,7 @@ Extract the ZIP and run `MatchmoveLiteFast.exe`. No installation required.
 
 ## Features
 
-- **Automatic camera solve** — estimate camera motion and shared lens parameters from a plate sequence.
+- **Automatic camera solve** — estimate camera motion and shared lens parameters from a plate sequence; retry difficult initialization with wider-baseline pairs.
 - **Guided solve** — optionally use one calibrated reference camera with a known FOV and pose.
 - **Sparse reconstruction** — export camera animation (JSON) and a colored point cloud (PLY).
 - **Live progress** — plate preview, detected features, matching counts, solve stages and Stop control.
