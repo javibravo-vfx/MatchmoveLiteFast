@@ -19,7 +19,7 @@ REPO = "javibravo-vfx/MatchmoveLiteFast"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 MAX_ZIP = 512 * 1024**2
 MAX_EXPANDED = 2 * 1024**3
-OWNED = ("_internal", "README.txt", "MatchmoveUpdate.exe", APP+".exe")
+OWNED = ("_internal", "README.txt", APP+".exe")
 HOSTS = {"api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
 STAGE = re.compile(r"^\.mlf-update-[a-z0-9_]+$")
 VERSION = re.compile(r"^v?(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})$")
@@ -233,7 +233,14 @@ def prepare(root,offer):
     stage=Path(tempfile.mkdtemp(prefix=".mlf-update-",dir=root))
     try:
         download(offer,stage/"release.zip")
-        shutil.copy2(root/"MatchmoveUpdate.exe",stage/"update-helper.exe")
+        # Like Photo Lite Fast: run a temporary copy of the installed app.
+        # PyInstaller onedir also needs its runtime beside that copy.
+        helper=stage/"helper"
+        helper.mkdir()
+        validate_tree(root/"_internal")
+        safe(root/(APP+".exe"))
+        shutil.copytree(root/"_internal",helper/"_internal")
+        shutil.copy2(root/(APP+".exe"),helper/(APP+".exe"))
         return stage
     except Exception:
         shutil.rmtree(stage)
@@ -241,8 +248,9 @@ def prepare(root,offer):
 
 
 def launch_helper(root,stage,offer):
-    subprocess.Popen([str(stage/"update-helper.exe"),str(os.getpid()),offer["digest"]],
-                     cwd=str(root),creationflags=0x00000008|0x00000200,close_fds=True)
+    env=dict(os.environ,PYINSTALLER_RESET_ENVIRONMENT="1")
+    subprocess.Popen([str(stage/"helper"/(APP+".exe")),"--apply-update",str(os.getpid()),offer["digest"]],
+                     cwd=str(stage/"helper"),env=env,creationflags=0x00000008|0x00000200,close_fds=True)
 
 
 def cleanup(root,stage_name):

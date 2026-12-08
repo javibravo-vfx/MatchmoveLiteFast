@@ -19,11 +19,9 @@ def build(*args):
     subprocess.run([sys.executable,"-m","PyInstaller","--noconfirm","--clean",*args],check=True,cwd=root)
 build("--onedir","--windowed","--name",APP,"--icon",str(icon),
       "--add-data",f"{icon};assets","--collect-all","pycolmap",
-      "--collect-all","OpenEXR","--hidden-import","PIL._tkinter_finder",
+      "--collect-all","OpenEXR",
       "mlf/launcher.py")
-build("--onefile","--windowed","--name","MatchmoveUpdate","--icon",str(icon),"mlf/update_helper.py")
 package=dist/APP
-shutil.copy2(dist/"MatchmoveUpdate.exe",package/"MatchmoveUpdate.exe")
 notices=package/"_internal"/"third_party_licenses"
 notices.mkdir()
 for distribution in importlib.metadata.distributions():

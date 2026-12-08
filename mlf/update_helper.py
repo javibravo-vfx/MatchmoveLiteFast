@@ -1,4 +1,5 @@
 """Windows-only helper executed from staging after the GUI exits."""
+import os
 import ctypes
 from ctypes import wintypes
 from pathlib import Path
@@ -26,24 +27,26 @@ def wait_parent(pid):
 
 
 def main():
-    stage=Path(sys.executable).parent
+    helper=Path(sys.executable).parent
+    stage=helper.parent
     root=stage.parent
+    env=dict(os.environ,PYINSTALLER_RESET_ENVIRONMENT="1")
+    if helper.name!="helper" or not STAGE.fullmatch(stage.name) or len(sys.argv)!=4:
+        return 1
     try:
-        if not STAGE.fullmatch(stage.name) or len(sys.argv)!=3:
-            raise ValueError("Invalid updater launch")
         safe(stage)
-        wait_parent(int(sys.argv[1]))
+        wait_parent(int(sys.argv[2]))
         archive=stage/"release.zip"
-        verify(archive,sys.argv[2])
+        verify(archive,sys.argv[3])
         extract(archive,stage/"new")
         def restart():
-            subprocess.Popen([str(root/(APP+".exe")),"--cleanup-stage",stage.name],cwd=root)
+            subprocess.Popen([str(root/(APP+".exe")),"--cleanup-stage",stage.name],cwd=root,env=env)
         apply(root,stage,restart)
         (stage/"completed").write_text("ok")
     except Exception as e:
         ctypes.windll.user32.MessageBoxW(None,str(e)+"\n\nUpdate was not completed. Check the staging folder.",APP+" — Updates",0x10)
         # Restart the original if rollback succeeded.
-        try: subprocess.Popen([str(root/(APP+".exe"))],cwd=root)
+        try: subprocess.Popen([str(root/(APP+".exe"))],cwd=root,env=env)
         except OSError: pass
 
 

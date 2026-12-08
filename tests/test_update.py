@@ -2,6 +2,7 @@ import hashlib
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 from mlf import update
 
@@ -54,6 +55,18 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual((root/".previous"/"README.txt").read_text(),"new")
             self.assertEqual((root/"README.txt").read_text(),"newer")
             self.assertEqual((root/"data"/"settings.json").read_text(),"keep")
+
+    def test_prepare_copies_own_executable(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);fixture(root,"installed")
+            def fake_download(offer,path):path.write_text("archive")
+            with patch.object(update,"download",fake_download):
+                stage=update.prepare(root,{})
+            helper=stage/"helper"
+            self.assertEqual((helper/(update.APP+".exe")).read_text(),"installed")
+            self.assertEqual((helper/"_internal"/"runtime.dll").read_text(),"installed")
+            self.assertFalse((root/"MatchmoveUpdate.exe").exists())
+            self.assertEqual((stage/"release.zip").read_text(),"archive")
 
     def test_rollback_on_restart_failure(self):
         with tempfile.TemporaryDirectory() as d:

@@ -35,6 +35,17 @@ jobs:
           if ((Get-Content $result -Raw).Trim() -ne $version) { throw "Version mismatch" }
           "APP_VERSION=$version" >> $env:GITHUB_ENV
           if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$version") { throw "Tag/version mismatch" }
+      - name: Test Qt interface
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "dist/verify/MatchmoveLiteFast.exe").Path
+          $shot = Join-Path $env:RUNNER_TEMP "mlf-ui.png"
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $p = Start-Process $exe -ArgumentList "--ui-smoke", ('"' + $shot + '"') -Wait -PassThru
+          if ($p.ExitCode -ne 0 -or !(Test-Path $shot)) { throw "Qt UI smoke test failed" }
+          if (Test-Path "dist/verify/MatchmoveUpdate.exe") { throw "Unexpected standalone updater" }
+      - name: Test packaged self-update and restart
+        run: python scripts/test_windows_update.py
       - name: Test automatic and guided packaged solves
         shell: pwsh
         run: |
