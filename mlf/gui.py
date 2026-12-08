@@ -7,13 +7,33 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from PySide6.QtCore import Qt, QTimer, QPoint
-from PySide6.QtGui import QAction, QTextCursor
+from PySide6.QtGui import QAction, QTextCursor, QPixmap, QPainter, QColor
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog, QFrame,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QScrollArea, QSplitter, QToolButton, QVBoxLayout, QWidget)
 from . import __version__, theme, update
+from .progress import Reader, STAGES
+
+
+class PlatePreview(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.pix=QPixmap()
+        self.setMinimumHeight(130)
+    def set_preview(self,data):
+        self.pix.loadFromData(data,"PNG");self.update()
+    def clear(self):
+        self.pix=QPixmap();self.update()
+    def paintEvent(self,event):
+        p=QPainter(self);p.fillRect(self.rect(),QColor("#181818"))
+        if self.pix.isNull():
+            p.setPen(QColor("#8f8f8f"));p.drawText(self.rect(),Qt.AlignmentFlag.AlignCenter,"Drop EXR frames or a folder here")
+        else:
+            pix=self.pix.scaled(self.size(),Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation)
+            p.drawPixmap((self.width()-pix.width())//2,(self.height()-pix.height())//2,pix)
 
 
 class Window(QMainWindow):
@@ -34,6 +54,16 @@ class Window(QMainWindow):
         self.process=None
         self.log_path=None
         self.position=0
+        self.selection=None
+        self.selection_path=None
+        self.monitor_stop=None
+        self.monitor_done=None
+        self.finish_deadline=None
+        self.monitor_queue=queue.Queue()
+        self.drop_queue=queue.Queue();self.drop_token=0
+        self.started=0
+        self.cancelled=False
+        self.phase="Ready"
         self.busy=False
         self.jobs=queue.Queue()
         self.timer=QTimer(self)
@@ -78,7 +108,9 @@ class Window(QMainWindow):
         self.open_btn=self.button("folder","Open plate folder (Ctrl+O)",lambda:self.browse(self.plates,"folder"))
         self.open_btn.setShortcut("Ctrl+O");bh.addWidget(self.open_btn)
         # Balance the three right-side icons so the caption is centered.
-        bh.addSpacing(70)
+        self.open_files_btn=self.button("files","Open image files",self.open_files)
+        bh.addWidget(self.open_files_btn)
+        bh.addSpacing(35)
         bh.addStretch(1)
         title=QLabel("Matchmove Lite Fast");title.setObjectName("title");bh.addWidget(title)
         bh.addStretch(1)
@@ -90,18 +122,32 @@ class Window(QMainWindow):
         outer.addWidget(bar)
         split=QSplitter(Qt.Orientation.Horizontal);outer.addWidget(split,1)
         left=QWidget();lv=QVBoxLayout(left);lv.setContentsMargins(12,12,12,12);lv.setSpacing(8)
-        heading=QHBoxLayout();lbl=QLabel("Solve log");lbl.setObjectName("title");heading.addWidget(lbl)
+        heading=QHBoxLayout();lbl=QLabel("Solve progress");lbl.setObjectName("title");heading.addWidget(lbl)
         heading.addStretch(1);note=QLabel("COLMAP · Sparse reconstruction");note.setObjectName("note");heading.addWidget(note)
         lv.addLayout(heading)
-        self.log=QPlainTextEdit();self.log.setReadOnly(True);self.log.setMaximumBlockCount(10000)
+        self.phase_label=QLabel("Ready");self.phase_label.setStyleSheet("font-size: 13pt; color: #e0e0e0; font-weight: 600;")
+        lv.addWidget(self.phase_label)
+        self.steps=QLabel("Prepare  ›  Features  ›  Match  ›  Solve  ›  Export")
+        self.steps.setObjectName("note");lv.addWidget(self.steps)
+        self.detail=QLabel("Select overlapping plates to start.");self.detail.setWordWrap(True);lv.addWidget(self.detail)
+        self.stage_bar=QProgressBar();self.stage_bar.setRange(0,100);self.stage_bar.setValue(0);self.stage_bar.setTextVisible(False);lv.addWidget(self.stage_bar)
+        self.preview=PlatePreview();lv.addWidget(self.preview,4)
+        self.preview_caption=QLabel("Tracking preview");self.preview_caption.setObjectName("note");lv.addWidget(self.preview_caption)
+        self.log=QPlainTextEdit();self.log.setReadOnly(True);self.log.setAcceptDrops(False);self.log.setMaximumBlockCount(10000)
         self.log.setPlaceholderText("Open a plate folder, choose a solve mode and press Solve.\nProgress and reconstruction statistics will appear here.")
         lv.addWidget(self.log,1)
+        self.log.setMaximumHeight(150)
         split.addWidget(left)
         self.side=QScrollArea();self.side.setObjectName("side");self.side.setWidgetResizable(True)
         self.side.setMinimumWidth(300)
         inner=QWidget();inner.setObjectName("sideInner");sv=QVBoxLayout(inner);sv.setContentsMargins(8,8,8,8);sv.setSpacing(6)
         sec=self.section(sv,"PLATES")
-        self.plates=self.path_field(sec,"Plate folder","plates","folder")
+        self.plates=self.path_field(sec,"Plate folder or sequence","plates","folder")
+        self.selected_label=QLabel("All supported images in folder");self.selected_label.setObjectName("note");self.selected_label.setWordWrap(True);sec.addWidget(self.selected_label)
+        saved=self.prefs.get("selection")
+        if isinstance(saved,list) and saved and all(isinstance(n,str) for n in saved):
+            self.selection=saved;self.selected_label.setText(f"{len(saved)} selected frames · {saved[0]}")
+        self.plates.textChanged.connect(self.clear_selection)
         self.stills=QCheckBox("Unordered photos");sec.addWidget(self.stills)
         sec=self.section(sv,"CAMERA SOLVE")
         seg=QFrame();seg.setObjectName("seg");sh=QHBoxLayout(seg);sh.setContentsMargins(3,3,3,3);sh.setSpacing(2)
@@ -120,6 +166,7 @@ class Window(QMainWindow):
         self.output=self.path_field(sec,"New output folder","output","output")
         note=QLabel("Exports camera animation (JSON) and a sparse point cloud (PLY).");note.setObjectName("note");note.setWordWrap(True);sec.addWidget(note)
         self.start=QPushButton("Solve");self.start.setObjectName("primary");self.start.clicked.connect(self.run);sec.addWidget(self.start)
+        self.stop=QPushButton("Stop");self.stop.setObjectName("danger");self.stop.setEnabled(False);self.stop.clicked.connect(self.cancel);sec.addWidget(self.stop)
         sv.addStretch(1)
         self.side.setWidget(inner);split.addWidget(self.side);split.setStretchFactor(0,1);split.setStretchFactor(1,0);split.setSizes([710,330])
         bottom=QFrame();bottom.setObjectName("statusbar")
@@ -146,18 +193,54 @@ class Window(QMainWindow):
             parent=QFileDialog.getExistingDirectory(self,"Select parent folder for solve",field.text())
             path=str(Path(parent)/"matchmove_solve") if parent else ""
         else:path=QFileDialog.getExistingDirectory(self,"Open plate folder",field.text())
-        if path:field.setText(path)
+        if path:
+            if field is self.plates:self.select_paths([path])
+            else:field.setText(path)
+
+    def clear_selection(self,*_):
+        self.selection=None
+        self.drop_token+=1
+        self.selected_label.setText("All supported images in folder")
+
+    def select_paths(self,paths):
+        if self.process is not None or self.busy:return
+        from .plates import sequence_from_drop, EXT, natural_key, read_plate
+        try:folder,selected=sequence_from_drop(paths)
+        except (OSError,ValueError) as e:
+            QMessageBox.warning(self,"Plates",str(e));return
+        self.plates.setText(str(folder))
+        self.clear_selection()
+        if selected is not None:
+            self.selection=[p.name for p in selected]
+            self.selected_label.setText(f"{len(selected)} selected frames · {selected[0].name}" if selected else "No matching frames")
+        token=self.drop_token
+        def preview():
+            try:
+                import io
+                from PIL import Image
+                candidates=selected if selected is not None else sorted((p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in EXT),key=natural_key)
+                if not candidates:return
+                rgb,_,_=read_plate(candidates[0],"acescg",0)
+                im=Image.fromarray(rgb);im.thumbnail((960,600))
+                data=io.BytesIO();im.save(data,"PNG")
+                self.drop_queue.put((token,candidates[0].name,data.getvalue()))
+            except Exception:pass
+        threading.Thread(target=preview,daemon=True).start()
+
+    def open_files(self):
+        files,_=QFileDialog.getOpenFileNames(self,"Open plates",self.plates.text(),"Images (*.exr *.png *.jpg *.jpeg *.tif *.tiff)")
+        if files:self.select_paths(files)
 
     def dragEnterEvent(self,event):
-        if event.mimeData().hasUrls() and any(Path(u.toLocalFile()).is_dir() for u in event.mimeData().urls()):event.acceptProposedAction()
+        if self.process is None and not self.busy and event.mimeData().hasUrls() and any(u.isLocalFile() for u in event.mimeData().urls()):event.acceptProposedAction()
     def dropEvent(self,event):
-        for u in event.mimeData().urls():
-            if Path(u.toLocalFile()).is_dir(): self.plates.setText(u.toLocalFile());event.acceptProposedAction();break
+        self.select_paths([u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()])
+        event.acceptProposedAction()
 
     def save(self,*_):
         try:
             self.data.mkdir(exist_ok=True)
-            self.settings.write_text(json.dumps({"plates":self.plates.text(),"output":self.output.text(),"guide":self.guide.text(),"mode":self.mode.checkedButton().text(),"automatic_updates":self.auto.isChecked()},indent=2),encoding="utf-8")
+            self.settings.write_text(json.dumps({"plates":self.plates.text(),"output":self.output.text(),"guide":self.guide.text(),"mode":self.mode.checkedButton().text(),"automatic_updates":self.auto.isChecked(),"selection":self.selection},indent=2),encoding="utf-8")
         except OSError: pass
 
     def closeEvent(self,event):
@@ -171,6 +254,8 @@ class Window(QMainWindow):
         self.check_action.setEnabled(not active)
         self.status.setText(text)
         self.progress.setVisible(active)
+        self.plates.setEnabled(not active);self.output.setEnabled(not active)
+        self.open_btn.setEnabled(not active);self.open_files_btn.setEnabled(not active)
 
     def run(self):
         if self.busy or self.process is not None:return
@@ -187,15 +272,94 @@ class Window(QMainWindow):
         if self.stills.isChecked():opts.append("--stills")
         if self.cpu.isChecked():opts.append("--cpu")
         self.save();self.log.clear()
+        self.drop_token+=1
+        self.preview.clear();self.preview_caption.setText("Tracking preview")
+        self.phase="Preparing plates";self.phase_label.setText(self.phase)
+        self.detail.setText("Opening plates…");self.stage_bar.setRange(0,0)
+        self.started=time.monotonic();self.cancelled=False;self.finish_deadline=None
+        self.monitor_queue=queue.Queue()
         try:
             self.data.mkdir(exist_ok=True)
             fd,name=tempfile.mkstemp(prefix="solve-",suffix=".log",dir=self.data)
             os.close(fd);self.log_path=Path(name);self.position=0
+            self.selection_path=None
+            if self.selection is not None:
+                self.selection_path=self.log_path.with_suffix(".selection.json")
+                self.selection_path.write_text(json.dumps(self.selection),encoding="utf-8")
+                opts.extend(["--selection",str(self.selection_path)])
             cmd=[sys.executable] if self.packed else [sys.executable,"-m","mlf.launcher"]
             self.process=subprocess.Popen(cmd+["--worker",str(self.log_path),*opts],cwd=self.app_dir)
         except OSError as e:
+            self.phase_label.setText("Could not start solve");self.stage_bar.setRange(0,1);self.stage_bar.setValue(0)
             QMessageBox.warning(self,"Solve",str(e));return
-        self.working(True,"Solving…")
+        self.working(True,"Preparing plates…");self.stop.setEnabled(True)
+        self.monitor_stop=threading.Event()
+        self.monitor_done=threading.Event()
+        stop=self.monitor_stop;done=self.monitor_done;q=self.monitor_queue;reader=Reader(Path(output).resolve())
+        def monitor():
+            while True:
+                try:q.put(reader.poll())
+                except Exception:pass
+                if stop.wait(.85):
+                    try:q.put(reader.poll())
+                    except Exception:pass
+                    done.set();return
+        threading.Thread(target=monitor,daemon=True).start()
+
+    def cancel(self):
+        process=self.process
+        if process is None or process.poll() is not None:return
+        if QMessageBox.question(self,"Stop solve","Stop this solve? Partial files will remain in the output folder and are not a finished reconstruction.")!=QMessageBox.StandardButton.Yes:return
+        if self.process is not process or process.poll() is not None:return
+        try:
+            process.terminate()
+            self.cancelled=True;self.stop.setEnabled(False)
+            self.status.setText("Stopping…")
+        except OSError as e:QMessageBox.warning(self,"Stop",str(e))
+
+    def show_progress(self,state):
+        if not state:return
+        phase=state.get("stage",self.phase);self.phase=phase
+        self.phase_label.setText(phase)
+        names=["Prepare","Features","Match","Solve","Export"]
+        if phase in STAGES:
+            idx=STAGES.index(phase)
+            self.steps.setText("  ›  ".join(("✓ "+n if i<idx else "● "+n if i==idx else n) for i,n in enumerate(names)))
+        done,total=state.get("done"),state.get("total")
+        if phase in ("Preparing plates","Extracting features") and total and done is not None:
+            self.stage_bar.setRange(0,total);self.stage_bar.setValue(min(done,total))
+        elif phase=="Matching features" and state.get("matching")=="Exhaustive" and state.get("requested",0)>1 and state.get("matched") is not None:
+            pairs=state["requested"]*(state["requested"]-1)//2
+            self.stage_bar.setRange(0,pairs);self.stage_bar.setValue(min(state["matched"],pairs))
+        elif phase=="Complete":
+            self.stage_bar.setRange(0,1);self.stage_bar.setValue(1)
+        else:self.stage_bar.setRange(0,0)
+        parts=[]
+        if phase in ("Preparing plates","Extracting features") and total and done is not None:parts.append(f"{done}/{total} frames")
+        if state.get("device"):parts.append(state["device"])
+        if phase=="Matching features":
+            parts.append(state.get("matching","")+" matching")
+            if state.get("matched") is not None:
+                suffix=f"/{state['requested']*(state['requested']-1)//2:,}" if state.get("matching")=="Exhaustive" and state.get("requested",0)>1 else ""
+                parts.append(f"{state['matched']:,}{suffix} pairs stored")
+            if state.get("verified") is not None:parts.append(f"{state['verified']:,} verified")
+        if phase=="Solving cameras" and state.get("mapping_updates") is not None:parts.append(f"{state['mapping_updates']} mapping updates (current model)")
+        if phase in ("Exporting","Complete") and "registered" in state:parts.append(f"{state['registered']} registered · {state['points']:,} 3D points")
+        if state.get("error"):parts.append(state["error"])
+        self.detail.setText("  ·  ".join(parts) or state.get("activity","Working…"))
+        if state.get("preview"):
+            self.preview.set_preview(state["preview"]);self.preview_caption.setText(state.get("preview_label","Tracking preview"))
+        if state.get("native_log"):
+            self.log.moveCursor(QTextCursor.MoveOperation.End);self.log.insertPlainText(state["native_log"]+"\n");self.log.ensureCursorVisible()
+
+    def drain_progress(self):
+        while True:
+            try:state=self.monitor_queue.get_nowait()
+            except queue.Empty:break
+            self.show_progress(state)
+        if self.process is not None and not self.cancelled:
+            secs=int(time.monotonic()-self.started)
+            self.status.setText(f"{self.phase}  ·  {secs//60:02d}:{secs%60:02d}")
 
     def poll_solve(self):
         code=self.process.poll()
@@ -206,7 +370,16 @@ class Window(QMainWindow):
                 self.log.moveCursor(QTextCursor.MoveOperation.End);self.log.insertPlainText(chunk);self.log.ensureCursorVisible()
         except OSError: pass
         if code is None:return
-        self.working(False,"Solve complete" if code==0 else "Partial solve — check output" if code==2 else f"Solve failed ({code})")
+        if self.monitor_stop:self.monitor_stop.set()
+        if self.finish_deadline is None:self.finish_deadline=time.monotonic()+3
+        if self.monitor_done and not self.monitor_done.is_set() and time.monotonic()<self.finish_deadline:return
+        self.drain_progress()
+        result="Stopped — partial files retained" if self.cancelled else "Solve complete" if code==0 else "Partial solve — check output" if code==2 else f"Solve failed ({code})"
+        self.working(False,result);self.phase_label.setText(result);self.stop.setEnabled(False)
+        self.stage_bar.setRange(0,1);self.stage_bar.setValue(1 if code==0 and not self.cancelled else 0)
+        if self.selection_path:
+            try:self.selection_path.unlink()
+            except OSError:pass
         try:self.log_path.unlink()
         except OSError:pass
         self.process=None
@@ -226,7 +399,13 @@ class Window(QMainWindow):
         threading.Thread(target=job,daemon=True).start()
 
     def tick(self):
-        if self.process is not None:self.poll_solve()
+        try:
+            token,name,data=self.drop_queue.get_nowait()
+            if self.process is None and token==self.drop_token:
+                self.preview.set_preview(data);self.preview_caption.setText(name)
+        except queue.Empty:pass
+        if self.process is not None:
+            self.drain_progress();self.poll_solve()
         try:kind,result,error,ctx=self.jobs.get_nowait()
         except queue.Empty:return
         if kind=="check":

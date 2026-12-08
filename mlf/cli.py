@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 from .camera import Guide
 from .plates import prepare
+from .progress import Progress
 from .colmap import solve_external, solve_pycolmap
 
 
@@ -51,12 +52,17 @@ def main(argv=None):
     p.add_argument("--step",type=int,default=1,help="Only for exploratory sparse solves; default every frame")
     p.add_argument("--exr-colorspace",choices=["acescg","linear-srgb"],default="acescg")
     p.add_argument("--exposure",type=float,default=0)
+    p.add_argument("--selection",type=Path,help="JSON list of selected source filenames")
     a=p.parse_args(argv)
+    progress=None
     try:
         guide=Guide.read(a.guide) if a.guide else None
         a.output=a.output.resolve()
         a.output.mkdir(parents=True,exist_ok=False)
-        frames=prepare(a.plates,a.output/"images",a.exr_colorspace,a.exposure,a.step)
+        progress=Progress(a.output)
+        selection=json.loads(a.selection.read_text(encoding="utf-8")) if a.selection else None
+        if selection is not None and (not isinstance(selection,list) or not all(isinstance(n,str) for n in selection)):raise ValueError("Invalid selection")
+        frames=prepare(a.plates,a.output/"images",a.exr_colorspace,a.exposure,a.step,selection,progress)
         (a.output/"frames.json").write_text(json.dumps(frames,indent=2),encoding="utf-8")
         if guide:
             if (guide.width,guide.height)!=tuple(frames[0]["display"]):
@@ -66,9 +72,13 @@ def main(argv=None):
         if a.colmap:
             images,points,model=solve_external(a.colmap,a.output,frames,guide,not a.stills)
         else:
-            images,points,model=solve_pycolmap(a.output,frames,guide,not a.stills,a.cpu)
-        return export(a.output,frames,images,points,model,guide)
+            images,points,model=solve_pycolmap(a.output,frames,guide,not a.stills,a.cpu,progress)
+        progress.emit("Exporting",registered=len(images),points=len(points))
+        code=export(a.output,frames,images,points,model,guide)
+        progress.emit("Complete",registered=len(images),points=len(points),requested=len(frames),partial=code==2)
+        return code
     except (OSError,RuntimeError,ValueError,KeyError) as e:
+        if progress:progress.emit("Failed",error=str(e))
         print(f"ERROR: {e}",file=sys.stderr)
         return 1
 

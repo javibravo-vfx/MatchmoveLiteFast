@@ -4,6 +4,10 @@
 
 Use the gear menu to check for new stable releases or enable automatic checks. The app verifies the release ZIP and uses a temporary copy of itself to install it after the main window closes. The extracted portable folder has one application executable and its runtime, not a separate updater program. Settings in `data/` are preserved; the previous program version is retained in `.previous/`.
 
+## Solve progress
+
+Drag a plate folder, a single numbered frame (expands to matching filenames), or several selected frames into the viewer. The plate preview uses the tracking proxy color transform. Click Solve, then monitor actual preparation/detection counts, committed database match pairs, mapping updates and the native COLMAP log. Unknown totals show an activity indicator rather than a fabricated percentage. Stop terminates the separate worker; partial outputs are retained and are not a finished reconstruction. Use a new output directory when retrying.
+
 ## Two independent modes
 
 - **Automatic Solve:** plates only. COLMAP estimates camera motion, shared focal length and radial distortion, then triangulates points and refines the reconstruction.

@@ -50,15 +50,40 @@ def read_plate(path, colorspace, exposure):
     return linear_proxy(rgb, colorspace, exposure), (int(dmin[0]-vmin[0]), int(dmin[1]-vmin[1]), w, h), tuple(map(int,vmax-vmin+1))
 
 
-def prepare(source, target, colorspace="acescg", exposure=0, step=1):
+def sequence_from_drop(paths):
+    """Folder or explicit selection. One numbered plate expands to its own sequence."""
+    paths=[Path(p) for p in paths]
+    if len(paths)==1 and paths[0].is_dir():return paths[0],None
+    if not paths or any(p.suffix.lower() not in EXT or not p.is_file() for p in paths):
+        raise ValueError("Drop a folder or supported image files")
+    parent=paths[0].parent
+    if any(p.parent!=parent for p in paths):raise ValueError("Choose images from one folder")
+    if len(paths)==1:
+        match=re.match(r"^(.*?)(\d+)(\.[^.]+)$",paths[0].name)
+        if match:
+            prefix,number,ext=match.groups()
+            pattern=re.compile(re.escape(prefix)+r"\d{"+str(len(number))+r"}"+re.escape(ext)+r"$",re.I)
+            paths=[p for p in parent.iterdir() if p.is_file() and pattern.fullmatch(p.name)]
+    return parent,sorted(set(paths),key=natural_key)
+
+
+def prepare(source, target, colorspace="acescg", exposure=0, step=1, selection=None, progress=None):
     if step < 1:
         raise ValueError("Frame step must be positive")
-    files = sorted((p for p in Path(source).iterdir() if p.is_file() and p.suffix.lower() in EXT), key=natural_key)[::step]
+    source=Path(source).resolve()
+    if selection is not None:
+        files=[source/name for name in selection]
+        if any(Path(name).name!=name for name in selection) or any(not p.is_file() or p.suffix.lower() not in EXT for p in files):
+            raise ValueError("Invalid selected image")
+        files=sorted(set(files),key=natural_key)[::step]
+    else:
+        files=sorted((p for p in source.iterdir() if p.is_file() and p.suffix.lower() in EXT),key=natural_key)[::step]
     if len(files) < 2:
         raise ValueError("At least two overlapping views are required")
     target = Path(target)
     target.mkdir()
     frames = []
+    if progress:progress.emit("Preparing plates",done=0,total=len(files))
     for i, path in enumerate(files):
         rgb, window, display = read_plate(path, colorspace, exposure)
         if frames and (window != tuple(frames[0]["window"]) or display != tuple(frames[0]["display"])):
@@ -66,4 +91,5 @@ def prepare(source, target, colorspace="acescg", exposure=0, step=1):
         proxy = f"{i:08d}.png"
         Image.fromarray(rgb).save(target / proxy)
         frames.append({"proxy":proxy,"source":path.name,"window":list(window),"display":list(display)})
+        if progress:progress.emit("Preparing plates",done=i+1,total=len(files),proxy=proxy,source=path.name)
     return frames

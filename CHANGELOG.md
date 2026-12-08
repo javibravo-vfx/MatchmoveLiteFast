@@ -1,3 +1,12 @@
+## 0.1.3 — Live tracking progress
+
+- Plate preview and sampled overlay of actual detected SIFT keypoints.
+- Live solve stages, prepared/detected frame counts, committed matching pairs, mapping activity and elapsed time.
+- Show the native COLMAP diagnostic log and CPU/CUDA availability.
+- Drag and drop a folder, numbered EXR sequence, or an explicit set of plates. Preview before solving.
+- Stop a running solve from the UI; unfinished files remain for diagnostics.
+- No changes to the geometric solver's matching settings.
+
 ## 0.1.2 — Unified interface
 
 - PySide6 dark theme, toolbar and side panel shared with Neural Lite Fast.

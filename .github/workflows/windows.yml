@@ -62,6 +62,9 @@ jobs:
             Get-Content $log
             if ($p.ExitCode -ne 0) { throw "$mode solve failed (exit $($p.ExitCode))" }
             $j = Get-Content (Join-Path $result "cameras.json") -Raw | ConvertFrom-Json
+            $events = Get-Content (Join-Path $result "progress.jsonl") | ForEach-Object { $_ | ConvertFrom-Json }
+            if ($events[-1].stage -ne "Complete" -or $events[-1].registered -ne 10) { throw "$mode progress incomplete" }
+            if (!(Get-ChildItem (Join-Path $result "colmap-info-*"))) { throw "$mode native log missing" }
             if ($j.report.registered -ne 10 -or $j.report.sparse_points -lt 100) { throw "$mode reconstruction incomplete" }
             if ($mode -eq "guided" -and $j.frames[0].camera.params[0] -ne 720) { throw "Guided focal changed" }
           }

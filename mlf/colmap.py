@@ -111,10 +111,13 @@ def select_model(candidates, frames, guide):
     return images,points,model
 
 
-def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False):
+def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False, progress=None):
     """Use the Python binding, with CPU fallback when CUDA is not installed."""
     import pycolmap as pc
+    from .progress import native_logging
+    native_logging(pc,job)
     device = pc.Device.cpu if cpu else pc.Device.auto
+    device_label="CPU" if cpu or not pc.has_cuda else "CUDA available (auto)"
     db = job/"database.db"
     sparse = job/"sparse"
     sparse.mkdir()
@@ -122,9 +125,11 @@ def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False):
     if guide:
         reader.camera_model = "OPENCV" if guide.distortion is not None else "PINHOLE"
         reader.camera_params = guide.params(frames[0]["window"])
+    if progress:progress.emit("Extracting features",done=0,total=len(frames),device=device_label)
     print("Extracting features", flush=True)
     pc.extract_features(db,job/"images",camera_mode=pc.CameraMode.SINGLE,
                         reader_options=reader,device=device)
+    if progress:progress.emit("Matching features",requested=len(frames),matching="Sequential" if sequential else "Exhaustive")
     print("Matching features", flush=True)
     match = pc.match_sequential if sequential else pc.match_exhaustive
     # Avoid the native approximate CPU matcher on Windows; exact matching is
@@ -145,8 +150,19 @@ def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False):
         if guide.lock_focal:
             with pc.Database.open(db) as database:
                 opts.constant_cameras = {c.camera_id for c in database.read_all_cameras()}
+    if progress:progress.emit("Solving cameras")
     print("Solving cameras", flush=True)
-    models = pc.incremental_mapping(db,job/"images",sparse,options=opts)
+    count=0
+    def initial():
+        nonlocal count
+        count=0
+        if progress:progress.emit("Solving cameras",mapping_updates=count)
+    def registered():
+        nonlocal count
+        count+=1
+        if progress:progress.emit("Solving cameras",mapping_updates=count)
+    models = pc.incremental_mapping(db,job/"images",sparse,options=opts,
+                                    initial_image_pair_callback=initial,next_image_callback=registered)
     candidates=[]
     for idx, model in models.items():
         dest = job/f"model_{idx}"

@@ -18,7 +18,8 @@ Extract the ZIP and run `MatchmoveLiteFast.exe`. No installation required.
 - **Automatic camera solve** — estimate camera motion and shared lens parameters from a plate sequence.
 - **Guided solve** — optionally use one calibrated reference camera with a known FOV and pose.
 - **Sparse reconstruction** — export camera animation (JSON) and a colored point cloud (PLY).
-- **VFX plates** — EXR including overscan, PNG, JPEG and TIFF.
+- **Live progress** — plate preview, detected features, matching counts, solve stages and Stop control.
+- **VFX plates** — EXR including overscan, PNG, JPEG and TIFF; drag-and-drop sequences.
 - **Portable** — in-app updates, SHA-256 verification, settings preserved and one previous version retained.
 
 Early preview: geometric COLMAP solver only. Neural engines, dense reconstruction, native 3D Camera Pin export and Nuke/Max interchange are planned.
