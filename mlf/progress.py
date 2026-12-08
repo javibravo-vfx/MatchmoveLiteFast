@@ -8,7 +8,7 @@ import sqlite3
 import struct
 import time
 
-STAGES=("Preparing plates","Extracting features","Matching features","Solving cameras","Exporting")
+STAGES=("Preparing plates","Masking foreground","Extracting features","Matching features","Solving cameras","Exporting")
 
 
 class Progress:
@@ -72,12 +72,16 @@ def matching_diagnostics(path):
     return result
 
 
-def preview_bytes(path,points=()):
-    from PIL import Image, ImageDraw
+def preview_bytes(path,points=(),mask_path=None):
+    from PIL import Image, ImageDraw, ImageOps
     with Image.open(path) as im:
         w,h=im.size
         im.thumbnail((960,600))
         im=im.convert("RGB")
+        if mask_path and mask_path.is_file():
+            with Image.open(mask_path) as mask:
+                alpha=ImageOps.invert(mask.convert("L").resize(im.size,Image.Resampling.NEAREST)).point(lambda v:round(v*.42))
+                im.paste(Image.new("RGB",im.size,"#f24c43"),(0,0),alpha)
         if points:
             draw=ImageDraw.Draw(im);sx=im.width/w;sy=im.height/h
             for x,y in points:
@@ -119,15 +123,19 @@ class Reader:
         stage=state.get("stage")
         if stage in ("Extracting features","Matching features","Solving cameras","Exporting","Complete"):
             state.update(db_stats(self.job/"database.db",True))
+            if stage=="Extracting features" and "detected" in state:state["done"]=max(state.get("done",0),state["detected"])
         feature=state.pop("feature_preview",None)
         name=state.get("proxy");points=();n=None
         if feature and stage!="Preparing plates":
             name,n,points=feature
-        key=(name,n)
+        mask_path=self.job/"masks"/(Path(name).name+".png") if name else None
+        masked=bool(mask_path and mask_path.is_file())
+        key=(name,n,masked)
         if name and key!=self.last_preview:
             try:
-                state["preview"]=preview_bytes(self.job/"images"/Path(name).name,points)
+                state["preview"]=preview_bytes(self.job/"images"/Path(name).name,points,mask_path)
                 state["preview_label"]=f"{name} · {n:,} detected points (sampled overlay)" if n is not None else name
+                if masked:state["preview_label"]+=" · red = excluded"
                 self.last_preview=key
             except (OSError,ValueError):pass
         state["native_log"]="\n".join(native)

@@ -9,7 +9,7 @@ from .progress import Progress
 from .colmap import solve_external, solve_pycolmap
 
 
-def export(job, frames, images, points, model, guide):
+def export(job, frames, images, points, model, guide, processing=None):
     by_proxy = {f["proxy"]:f for f in frames}
     registered = set()
     for im in images:
@@ -28,6 +28,7 @@ def export(job, frames, images, points, model, guide):
               sum(p["error"] for p in points)/len(points) if points else None,
               "raw_colmap_model":model.name,
               "raw_model_coordinates":"unaligned solver world; JSON and PLY contain guide alignment if supplied"}
+    if processing:report.update(processing)
     (job/"cameras.json").write_text(json.dumps({"report":report,"frames":images},indent=2),encoding="utf-8")
     with (job/"points.ply").open("w",encoding="ascii") as fp:
         fp.write(f"ply\nformat ascii 1.0\nelement vertex {len(points)}\n"
@@ -47,6 +48,9 @@ def main(argv=None):
     p.add_argument("output",type=Path,help="New output directory (must not already exist)")
     p.add_argument("--guide",type=Path,help="Optional initial camera JSON")
     p.add_argument("--colmap",help="Optional external COLMAP executable; default uses PyCOLMAP")
+    p.add_argument("--cuda-engine",type=Path,help="Official COLMAP CUDA executable for extraction and matching")
+    p.add_argument("--mask-model",type=Path,help="Optional DETR panoptic ONNX model")
+    p.add_argument("--mask-rotate",action="store_true",help="Rotate 180 degrees only during mask inference")
     p.add_argument("--cpu",action="store_true",help="Force CPU feature extraction and matching with PyCOLMAP")
     p.add_argument("--stills",action="store_true",help="Exhaustive matching for unordered photographs")
     p.add_argument("--step",type=int,default=1,help="Only for exploratory sparse solves; default every frame")
@@ -69,12 +73,17 @@ def main(argv=None):
                 raise ValueError("Guide resolution must match plate display window")
             if not any(f["source"]==guide.reference_image for f in frames):
                 raise ValueError("Guide reference image does not exist in selected frames")
+        mask_dir=None
+        if a.mask_model:
+            from .masks import generate
+            mask_dir=generate(a.output,frames,a.mask_model,a.mask_rotate,progress)
         if a.colmap:
+            if mask_dir:raise ValueError("Use the integrated CPU or CUDA engine for masks")
             images,points,model=solve_external(a.colmap,a.output,frames,guide,not a.stills)
         else:
-            images,points,model=solve_pycolmap(a.output,frames,guide,not a.stills,a.cpu,progress)
+            images,points,model=solve_pycolmap(a.output,frames,guide,not a.stills,a.cpu,progress,mask_dir,a.cuda_engine)
         progress.emit("Exporting",registered=len(images),points=len(points))
-        code=export(a.output,frames,images,points,model,guide)
+        code=export(a.output,frames,images,points,model,guide,{"foreground_masks":bool(mask_dir),"mask_inference_rotated":bool(mask_dir and a.mask_rotate),"feature_engine":"COLMAP CUDA CLI" if a.cuda_engine and not a.cpu and not a.colmap else "External COLMAP" if a.colmap else "PyCOLMAP"})
         progress.emit("Complete",registered=len(images),points=len(points),requested=len(frames),partial=code==2)
         return code
     except (OSError,RuntimeError,ValueError,KeyError) as e:

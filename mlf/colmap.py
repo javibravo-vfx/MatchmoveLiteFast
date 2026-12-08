@@ -2,6 +2,8 @@
 from pathlib import Path
 import json
 import shutil
+import os
+import sys
 import subprocess
 import numpy as np
 from .camera import colmap_c2w, anchor_transform
@@ -25,8 +27,24 @@ def commands(exe, job, guide, frames, sequential=True):
 
 def execute(cmd, log):
     print("Running",cmd[1],flush=True)
-    with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,
-                          encoding="utf-8",errors="replace") as p:
+    # The frozen application's DLL directory must not shadow COLMAP's DLLs.
+    if os.name=="nt" and getattr(sys,"frozen",False):
+        import ctypes
+        ctypes.windll.kernel32.SetDllDirectoryW(None)
+    env=os.environ.copy()
+    binary=Path(cmd[0]).resolve().parent
+    if os.name=="nt":
+        env["PATH"]=str(binary)+os.pathsep+env.get("PATH","")
+        env["QT_PLUGIN_PATH"]=str(binary.parent/"plugins")
+        env.pop("QT_QPA_PLATFORM_PLUGIN_PATH",None)
+    try:
+        child=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,
+                               encoding="utf-8",errors="replace",cwd=str(binary),env=env,
+                               creationflags=0x08000000 if os.name=="nt" else 0)
+    finally:
+        if os.name=="nt" and getattr(sys,"frozen",False):
+            ctypes.windll.kernel32.SetDllDirectoryW(str(sys._MEIPASS))
+    with child as p:
         for line in p.stdout:
             print(line,end="",flush=True)
             log.write(line)
@@ -131,7 +149,7 @@ def usable_models(models):
     return any(m.num_reg_images()>=2 and m.num_points3D()>0 for m in models.values())
 
 
-def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False, progress=None):
+def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False, progress=None, mask_dir=None, cuda_engine=None):
     """Use the Python binding, with CPU fallback when CUDA is not installed."""
     import pycolmap as pc
     from .progress import native_logging, matching_diagnostics
@@ -141,16 +159,16 @@ def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False, progress
     db = job/"database.db"
     sparse = job/"sparse"
     sparse.mkdir()
+    cuda_engine=Path(cuda_engine).resolve() if cuda_engine and not cpu else None
+    if cuda_engine and not cuda_engine.is_file():raise RuntimeError("CUDA engine executable missing")
     reader = pc.ImageReaderOptions()
     if guide:
         reader.camera_model = "OPENCV" if guide.distortion is not None else "PINHOLE"
         reader.camera_params = guide.params(frames[0]["window"])
+    if mask_dir:reader.mask_path=mask_dir
+    if cuda_engine:device_label="CUDA · feature extraction / matching"
     if progress:progress.emit("Extracting features",done=0,total=len(frames),device=device_label)
     print("Extracting features", flush=True)
-    pc.extract_features(db,job/"images",camera_mode=pc.CameraMode.SINGLE,
-                        reader_options=reader,device=device)
-    if progress:progress.emit("Matching features",requested=len(frames),matching="Sequential" if sequential else "Exhaustive")
-    print("Matching features", flush=True)
     match = pc.match_sequential if sequential else pc.match_exhaustive
     # Avoid the native approximate CPU matcher on Windows; exact matching is
     # stable and sufficient for sparse shot reconstruction.
@@ -158,7 +176,23 @@ def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False, progress
     matching.num_threads = 4
     if cpu or not pc.has_cuda:
         matching.sift.cpu_brute_force_matcher = True
-    match(db,matching_options=matching,device=device)
+    if cuda_engine:
+        extract,matcher,_=commands(str(cuda_engine),job,guide,frames,sequential)
+        extract+=["--FeatureExtraction.use_gpu","1"]
+        if mask_dir:extract+=["--ImageReader.mask_path",str(mask_dir)]
+        matcher+=["--FeatureMatching.use_gpu","1"]
+        with (job/"colmap-cuda.log").open("w",encoding="utf-8") as log:
+            try:
+                execute(extract,log)
+                if progress:progress.emit("Matching features",requested=len(frames),matching="Sequential" if sequential else "Exhaustive")
+                execute(matcher,log)
+            except (OSError,RuntimeError) as e:
+                raise RuntimeError(f"CUDA feature processing failed: {e}. Check colmap-cuda.log or use Force CPU.") from e
+    else:
+        pc.extract_features(db,job/"images",camera_mode=pc.CameraMode.SINGLE,reader_options=reader,device=device)
+        if progress:progress.emit("Matching features",requested=len(frames),matching="Sequential" if sequential else "Exhaustive")
+        print("Matching features",flush=True)
+        match(db,matching_options=matching,device=device)
     opts = pc.IncrementalPipelineOptions()
     opts.min_model_size = min(10,len(frames))
     if guide:
@@ -170,7 +204,7 @@ def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False, progress
         if guide.lock_focal:
             with pc.Database.open(db) as database:
                 opts.constant_cameras = {c.camera_id for c in database.read_all_cameras()}
-    if progress:progress.emit("Solving cameras",attempt="Standard")
+    if progress:progress.emit("Solving cameras",attempt="Standard",device="CPU · camera solve" if cuda_engine else device_label)
     print("Solving cameras", flush=True)
     count=0
     def initial():
@@ -194,11 +228,16 @@ def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False, progress
             pairfile=job/"wide_pairs.txt"
             pairfile.write_text("".join(f"{a} {b}\n" for a,b in pairs),encoding="utf-8")
             if progress:progress.emit("Matching features",attempt="Wide-baseline retry",
-                                      matching="Selected wide-baseline",retry_pairs=len(pairs))
+                                      matching="Selected wide-baseline",retry_pairs=len(pairs),device=device_label)
             print(f"Retry: checking {len(pairs)} wide-baseline image pairs",flush=True)
             pairing=pc.ImportedPairingOptions()
             pairing.match_list_path=pairfile
-            pc.match_image_pairs(db,matching_options=matching,pairing_options=pairing,device=device)
+            if cuda_engine:
+                with (job/"colmap-cuda.log").open("a",encoding="utf-8") as log:
+                    execute([str(cuda_engine),"matches_importer","--database_path",str(db),
+                             "--match_list_path",str(pairfile),"--match_type","pairs",
+                             "--FeatureMatching.use_gpu","1"],log)
+            else:pc.match_image_pairs(db,matching_options=matching,pairing_options=pairing,device=device)
         diagnostics["retry"]=matching_diagnostics(db)
         # COLMAP's normal initialization already relaxes the inlier and angle
         # thresholds. Permit a smaller baseline while retaining robust geometry
@@ -206,7 +245,7 @@ def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False, progress
         opts.mapper.init_min_tri_angle=8.0
         retry=job/"sparse_retry";retry.mkdir()
         count=0
-        if progress:progress.emit("Solving cameras",attempt="Low-parallax retry",mapping_updates=0)
+        if progress:progress.emit("Solving cameras",attempt="Low-parallax retry",mapping_updates=0,device="CPU · camera solve" if cuda_engine else device_label)
         print("Retry: solving with a smaller minimum initial triangulation angle",flush=True)
         models=map_once(retry)
     diagnostics["reconstructed"]=usable_models(models)

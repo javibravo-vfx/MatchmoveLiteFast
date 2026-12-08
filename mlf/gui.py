@@ -14,7 +14,7 @@ from PySide6.QtGui import QAction, QTextCursor, QPixmap, QPainter, QColor
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog, QFrame,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
     QProgressBar, QPushButton, QScrollArea, QSplitter, QToolButton, QVBoxLayout, QWidget)
-from . import __version__, theme, update
+from . import __version__, theme, update, engines
 from .progress import Reader, STAGES
 
 
@@ -66,6 +66,7 @@ class Window(QMainWindow):
         self.phase="Ready"
         self.busy=False
         self.jobs=queue.Queue()
+        self.download_updates=queue.Queue()
         self.timer=QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(150)
@@ -138,8 +139,10 @@ class Window(QMainWindow):
         lv.addWidget(self.log,1)
         self.log.setMaximumHeight(150)
         split.addWidget(left)
-        self.side=QScrollArea();self.side.setObjectName("side");self.side.setWidgetResizable(True)
-        self.side.setMinimumWidth(300)
+        self.side=QWidget();self.side.setObjectName("side");self.side.setMinimumWidth(300)
+        side_layout=QVBoxLayout(self.side);side_layout.setContentsMargins(0,0,0,0);side_layout.setSpacing(0)
+        scroll=QScrollArea();scroll.setObjectName("side");scroll.setWidgetResizable(True)
+        side_layout.addWidget(scroll,1)
         inner=QWidget();inner.setObjectName("sideInner");sv=QVBoxLayout(inner);sv.setContentsMargins(8,8,8,8);sv.setSpacing(6)
         sec=self.section(sv,"PLATES")
         self.plates=self.path_field(sec,"Plate folder or sequence","plates","folder")
@@ -161,14 +164,27 @@ class Window(QMainWindow):
         self.guide_group=sec.itemAt(sec.count()-1).layout()
         self.guide_label=sec.itemAt(sec.count()-2).widget()
         self.mode.buttonToggled.connect(lambda *_:self.update_mode());self.update_mode()
-        self.cpu=QCheckBox("Force CPU");sec.addWidget(self.cpu)
+        self.cpu=QCheckBox("Force CPU");self.cpu.setChecked(bool(self.prefs.get("force_cpu",False)));sec.addWidget(self.cpu)
+        self.cuda_button=QPushButton();self.cuda_button.clicked.connect(lambda:self.install_engine("cuda"));sec.addWidget(self.cuda_button)
+        self.cuda_note=QLabel();self.cuda_note.setWordWrap(True);self.cuda_note.setObjectName("note");sec.addWidget(self.cuda_note)
+        sec=self.section(sv,"FOREGROUND MASKS")
+        self.mask=QCheckBox("Exclude people / vehicles / animals");self.mask.setChecked(bool(self.prefs.get("mask_foreground",False)));sec.addWidget(self.mask)
+        self.mask_rotate=QCheckBox("Rotate mask input 180°");self.mask_rotate.setChecked(bool(self.prefs.get("mask_rotate",False)));sec.addWidget(self.mask_rotate)
+        self.mask_rotate.setToolTip("For upside-down plates; masks are rotated back. Original plates and cameras stay unchanged.")
+        self.mask_button=QPushButton();self.mask_button.clicked.connect(lambda:self.install_engine("mask"));sec.addWidget(self.mask_button)
+        self.mask_note=QLabel("Red overlay = excluded from tracking. Class-based, not motion detection.");self.mask_note.setWordWrap(True);self.mask_note.setObjectName("note");sec.addWidget(self.mask_note)
+        self.cpu.toggled.connect(self.refresh_engines);self.mask.toggled.connect(self.refresh_engines)
+        self.refresh_engines()
         sec=self.section(sv,"OUTPUT")
         self.output=self.path_field(sec,"New output folder","output","output")
         note=QLabel("Exports camera animation (JSON) and a sparse point cloud (PLY).");note.setObjectName("note");note.setWordWrap(True);sec.addWidget(note)
-        self.start=QPushButton("Solve");self.start.setObjectName("primary");self.start.clicked.connect(self.run);sec.addWidget(self.start)
-        self.stop=QPushButton("Stop");self.stop.setObjectName("danger");self.stop.setEnabled(False);self.stop.clicked.connect(self.cancel);sec.addWidget(self.stop)
         sv.addStretch(1)
-        self.side.setWidget(inner);split.addWidget(self.side);split.setStretchFactor(0,1);split.setStretchFactor(1,0);split.setSizes([710,330])
+        scroll.setWidget(inner)
+        controls=QVBoxLayout();controls.setContentsMargins(10,6,10,10);controls.setSpacing(6)
+        self.start=QPushButton("Solve");self.start.setObjectName("primary");self.start.clicked.connect(self.run);controls.addWidget(self.start)
+        self.stop=QPushButton("Stop");self.stop.setObjectName("danger");self.stop.setEnabled(False);self.stop.clicked.connect(self.cancel);controls.addWidget(self.stop)
+        side_layout.addLayout(controls)
+        split.addWidget(self.side);split.setStretchFactor(0,1);split.setStretchFactor(1,0);split.setSizes([710,330])
         bottom=QFrame();bottom.setObjectName("statusbar")
         b=QHBoxLayout(bottom);b.setContentsMargins(10,5,10,5)
         self.status=QLabel("Ready");self.status.setObjectName("status");b.addWidget(self.status,1)
@@ -193,6 +209,26 @@ class Window(QMainWindow):
                     '<a href="https://github.com/javibravo-vfx/MatchmoveLiteFast">GitHub · Source &amp; releases</a></p>')
         box.setStandardButtons(QMessageBox.StandardButton.Ok)
         box.exec()
+
+    def refresh_engines(self,*_):
+        gpu=engines.cuda_path(self.data)
+        model=engines.mask_path(self.data)
+        self.cuda_button.setText("CUDA engine installed" if gpu else "Download CUDA engine · 415 MB")
+        self.cuda_button.setEnabled(not gpu and os.name=="nt" and not (self.busy or self.process))
+        self.cuda_note.setText("CPU forced" if self.cpu.isChecked() else
+                               "CUDA SIFT · CPU camera solve" if gpu else "CPU · CUDA engine optional")
+        self.mask_button.setText("Mask model installed" if model else "Download mask model · 172 MB")
+        self.mask_button.setEnabled(not model and not (self.busy or self.process))
+        self.mask_rotate.setEnabled(self.mask.isChecked() and not (self.busy or self.process))
+
+    def install_engine(self,kind):
+        if self.busy or self.process:return
+        name="COLMAP CUDA" if kind=="cuda" else "DETR foreground masks"
+        if QMessageBox.question(self,"Download optional engine",f"Download {name} to the portable data folder?")!=QMessageBox.StandardButton.Yes:return
+        self.busy=True;self.working(True,f"Downloading {name}…")
+        def download():
+            return engines.install(self.data,kind,lambda done,total:self.download_updates.put((name,done,total)))
+        self.background("engine",download,kind)
 
     def update_mode(self):
         enabled=self.mode.checkedId()==1
@@ -255,7 +291,7 @@ class Window(QMainWindow):
     def save(self,*_):
         try:
             self.data.mkdir(exist_ok=True)
-            self.settings.write_text(json.dumps({"plates":self.plates.text(),"output":self.output.text(),"guide":self.guide.text(),"mode":self.mode.checkedButton().text(),"automatic_updates":self.auto.isChecked(),"selection":self.selection},indent=2),encoding="utf-8")
+            self.settings.write_text(json.dumps({"plates":self.plates.text(),"output":self.output.text(),"guide":self.guide.text(),"mode":self.mode.checkedButton().text(),"automatic_updates":self.auto.isChecked(),"selection":self.selection,"force_cpu":self.cpu.isChecked(),"mask_foreground":self.mask.isChecked(),"mask_rotate":self.mask_rotate.isChecked()},indent=2),encoding="utf-8")
         except OSError: pass
 
     def closeEvent(self,event):
@@ -271,6 +307,9 @@ class Window(QMainWindow):
         self.progress.setVisible(active)
         self.plates.setEnabled(not active);self.output.setEnabled(not active)
         self.open_btn.setEnabled(not active);self.open_files_btn.setEnabled(not active)
+        self.cpu.setEnabled(not active);self.mask.setEnabled(not active)
+        self.refresh_engines()
+        if active:self.cuda_button.setEnabled(False);self.mask_button.setEnabled(False);self.mask_rotate.setEnabled(False)
 
     def run(self):
         if self.busy or self.process is not None:return
@@ -286,6 +325,14 @@ class Window(QMainWindow):
             opts+=["--guide",self.guide.text()]
         if self.stills.isChecked():opts.append("--stills")
         if self.cpu.isChecked():opts.append("--cpu")
+        elif os.name=="nt" and (gpu:=engines.cuda_path(self.data)):opts.extend(["--cuda-engine",str(gpu)])
+        if self.mask.isChecked():
+            model=engines.mask_path(self.data)
+            if not model:
+                QMessageBox.information(self,"Foreground masks","Download the mask model first or disable foreground masks.")
+                return
+            opts.extend(["--mask-model",str(model)])
+            if self.mask_rotate.isChecked():opts.append("--mask-rotate")
         self.save();self.log.clear()
         self.drop_token+=1
         self.preview.clear();self.preview_caption.setText("Tracking preview")
@@ -303,7 +350,7 @@ class Window(QMainWindow):
                 self.selection_path.write_text(json.dumps(self.selection),encoding="utf-8")
                 opts.extend(["--selection",str(self.selection_path)])
             cmd=[sys.executable] if self.packed else [sys.executable,"-m","mlf.launcher"]
-            self.process=subprocess.Popen(cmd+["--worker",str(self.log_path),*opts],cwd=self.app_dir)
+            self.process=subprocess.Popen(cmd+["--worker",str(self.log_path),*opts],cwd=self.app_dir,start_new_session=os.name!="nt")
         except OSError as e:
             self.phase_label.setText("Could not start solve");self.stage_bar.setRange(0,1);self.stage_bar.setValue(0)
             QMessageBox.warning(self,"Solve",str(e));return
@@ -327,7 +374,12 @@ class Window(QMainWindow):
         if QMessageBox.question(self,"Stop solve","Stop this solve? Partial files will remain in the output folder and are not a finished reconstruction.")!=QMessageBox.StandardButton.Yes:return
         if self.process is not process or process.poll() is not None:return
         try:
-            process.terminate()
+            if os.name=="nt":
+                result=subprocess.run(["taskkill","/PID",str(process.pid),"/T","/F"],capture_output=True,creationflags=0x08000000)
+                if result.returncode and process.poll() is None:raise OSError("Could not terminate the solve process tree")
+            else:
+                import signal
+                os.killpg(process.pid,signal.SIGTERM)
             self.cancelled=True;self.stop.setEnabled(False)
             self.status.setText("Stopping…")
         except OSError as e:QMessageBox.warning(self,"Stop",str(e))
@@ -336,12 +388,14 @@ class Window(QMainWindow):
         if not state:return
         phase=state.get("stage",self.phase);self.phase=phase
         self.phase_label.setText(phase)
-        names=["Prepare","Features","Match","Solve","Export"]
-        if phase in STAGES:
-            idx=STAGES.index(phase)
+        names=["Prepare","Mask","Features","Match","Solve","Export"]
+        stages=list(STAGES)
+        if not self.mask.isChecked():names.pop(1);stages.pop(1)
+        if phase in stages:
+            idx=stages.index(phase)
             self.steps.setText("  ›  ".join(("✓ "+n if i<idx else "● "+n if i==idx else n) for i,n in enumerate(names)))
         done,total=state.get("done"),state.get("total")
-        if phase in ("Preparing plates","Extracting features") and total and done is not None:
+        if phase in ("Preparing plates","Masking foreground","Extracting features") and total and done is not None:
             self.stage_bar.setRange(0,total);self.stage_bar.setValue(min(done,total))
         elif phase=="Matching features" and state.get("matching")=="Exhaustive" and state.get("requested",0)>1 and state.get("matched") is not None:
             pairs=state["requested"]*(state["requested"]-1)//2
@@ -350,8 +404,9 @@ class Window(QMainWindow):
             self.stage_bar.setRange(0,1);self.stage_bar.setValue(1)
         else:self.stage_bar.setRange(0,0)
         parts=[]
-        if phase in ("Preparing plates","Extracting features") and total and done is not None:parts.append(f"{done}/{total} frames")
+        if phase in ("Preparing plates","Masking foreground","Extracting features") and total and done is not None:parts.append(f"{done}/{total} frames")
         if state.get("device"):parts.append(state["device"])
+        if phase=="Masking foreground" and "masked_pct" in state:parts.append(f"{state['masked_pct']}% excluded")
         if phase in ("Matching features","Solving cameras") and state.get("attempt"):parts.append(state["attempt"])
         if phase=="Matching features":
             parts.append(state.get("matching","")+" matching")
@@ -400,6 +455,7 @@ class Window(QMainWindow):
         try:self.log_path.unlink()
         except OSError:pass
         self.process=None
+        self.refresh_engines()
 
     def check(self,manual=True):
         if self.busy or self.process is not None:return
@@ -423,8 +479,23 @@ class Window(QMainWindow):
         except queue.Empty:pass
         if self.process is not None:
             self.drain_progress();self.poll_solve()
+        latest=None
+        while True:
+            try:latest=self.download_updates.get_nowait()
+            except queue.Empty:break
+        if latest and self.busy:
+            name,done,total=latest
+            self.status.setText(f"Downloading {name} · {done*100//total}%")
         try:kind,result,error,ctx=self.jobs.get_nowait()
         except queue.Empty:return
+        if kind=="engine":
+            self.busy=False;self.working(False,"Ready")
+            if error:QMessageBox.warning(self,"Engine download",error)
+            else:
+                if ctx=="mask":self.mask.setChecked(True)
+                self.refresh_engines();self.save()
+                QMessageBox.information(self,"Engine download","Engine installed in the portable data folder.")
+            return
         if kind=="check":
             if error or not result:
                 self.busy=False;self.working(False,"Ready")

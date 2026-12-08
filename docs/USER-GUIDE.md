@@ -74,3 +74,11 @@ References: [COLMAP](https://colmap.github.io/), [VGGT](https://github.com/faceb
 ### If automatic solving cannot initialize
 
 The solver tries a bounded set of wider-baseline frame pairs and a lower initial triangulation angle without extracting features again. If no valid sparse model is recovered, no camera is exported. See `solve_diagnostics.json` in the output directory for verified pair counts, maximum inliers, and geometry classifications. Pure rotation, static cameras, low parallax, and dominant moving foregrounds can prevent 3D reconstruction. A calibrated guide can help with lens estimation but cannot create missing parallax.
+
+### Optional CUDA and foreground masks
+
+Download the official COLMAP 4.2.1 CUDA package from the Camera Solve section (415 MB). Once installed, Windows uses it for SIFT feature extraction, feature matching and wider-baseline matching. Camera reconstruction and bundle adjustment remain CPU-based. Force CPU uses the bundled PyCOLMAP engine. A compatible NVIDIA driver is required; if the CUDA executable fails, inspect colmap-cuda.log and try Force CPU with a new output folder.
+
+Foreground Masks downloads the DETR panoptic ResNet-50 ONNX weights from Xenova (172 MB, derived from facebook/detr-resnet-50-panoptic, Apache-2.0 upstream). Inference is local and currently CPU-based. Enable Exclude people / vehicles / animals to mask detected classes, including parked vehicles; the model does not estimate actual motion. Red shows excluded regions; masks can be imperfect and may remove useful static features. Use Rotate mask input 180° for upside-down plates; output masks are rotated back and the original pixel grid is unchanged. Binary masks live in the solve's masks/ directory. No EXR is altered.
+
+The optional downloads are checksum-verified and stored under data/engines/ so portable updates preserve them. Model source: https://huggingface.co/facebook/detr-resnet-50-panoptic ; ONNX: https://huggingface.co/Xenova/detr-resnet-50-panoptic .

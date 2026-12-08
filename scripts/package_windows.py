@@ -19,7 +19,7 @@ def build(*args):
     subprocess.run([sys.executable,"-m","PyInstaller","--noconfirm","--clean",*args],check=True,cwd=root)
 build("--onedir","--windowed","--name",APP,"--icon",str(icon),
       "--add-data",f"{icon};assets","--collect-all","pycolmap",
-      "--collect-all","OpenEXR",
+      "--collect-all","OpenEXR","--collect-all","onnxruntime",
       "mlf/launcher.py")
 package=dist/APP
 notices=package/"_internal"/"third_party_licenses"

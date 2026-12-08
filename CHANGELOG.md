@@ -1,3 +1,11 @@
+## 0.1.5 — Optional CUDA and foreground masks
+
+- Download the official Windows COLMAP 4.2.1 CUDA engine on demand; GPU SIFT extraction/matching, CPU camera reconstruction. Force CPU remains available.
+- Download DETR panoptic foreground segmentation weights on demand (172 MB). Exclude people, vehicles and animals, with conservative margins and red overlay; optional 180-degree inference rotation for inverted plates.
+- Verify both downloadable resources by SHA-256 and store in portable data/engines, preserved by in-app updates.
+- Stop terminates the worker process tree, including external CUDA processing.
+- Masking has its own progress stage and stores binary masks beside proxies; originals are unchanged.
+
 ## 0.1.4 — More resilient automatic solves
 
 - About dialog in Settings with version, author and source links.

@@ -24,7 +24,7 @@ def main():
             from mlf.cli import main as solve
             return solve(sys.argv[3:])
     if len(sys.argv)>1 and sys.argv[1]=="--self-test":
-        import numpy, PIL, OpenEXR, pycolmap, PySide6
+        import numpy, PIL, OpenEXR, pycolmap, PySide6, onnxruntime
         from mlf import __version__
         from mlf.camera import Guide
         Path(sys.argv[2]).write_text(__version__,encoding="utf-8")
