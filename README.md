@@ -1,0 +1,68 @@
+# Matchmove Lite Fast
+
+**Local camera tracking and scene reconstruction for VFX.**
+
+Early development prototype (0.1.0). A working sparse structure-from-motion pipeline; not yet a production-ready matchmoving application or a neural solver.
+
+## Two independent modes
+
+- **Automatic Solve:** plates only. COLMAP estimates camera motion, shared focal length and radial distortion, then triangulates points and refines the reconstruction.
+- **Guided Solve:** optional single calibrated camera (for example from 3D Camera Pin) for a known reference frame. Locks pixel focal length by default; optional reference position/orientation defines the export world coordinate frame. No animated camera input is required. Other cameras are solved from image correspondences, not interpolated.
+
+No guide is required. A single reference camera cannot establish absolute scene scale. Both modes assume a static scene, sufficient image overlap and parallax, consistent plate dimensions, and a fixed lens unless otherwise noted.
+
+## Quick start (Windows / Linux)
+
+Install Python 3.10+ (a version with PyCOLMAP wheels, such as 3.12, is recommended).
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -e ".[exr]"
+.venv\Scripts\python.exe -m mlf.cli "D:\plates\shot" "D:\solves\shot_auto"
+.venv\Scripts\python.exe -m mlf.cli "D:\plates\shot" "D:\solves\shot_guided" --guide examples/guide.json
+```
+
+On Linux use `.venv/bin/python`. For an external CUDA-enabled COLMAP executable use `--colmap PATH`. PyCOLMAP defaults to its available device; `--cpu` explicitly selects CPU. GPU availability depends on the installed build. Use `--stills` for unordered photographs (exhaustive matching); the default uses sequential matching. Use a **new** output folder for every run.
+
+Input: one shot of EXR, PNG, JPEG, or TIFF images (naturally sorted). RGB EXRs with differing data and display windows are supported; images stay at the native data-window resolution. The tracking proxy uses simple ACEScg-to-linear-sRGB and sRGB encoding (not an ACES display transform); use `--exr-colorspace linear-srgb` if applicable, and `--exposure` for bright/dark plates. Source files are never modified. Multipart/deep EXRs, varying windows, lens breathing, zoom and anamorphic calibration are not yet supported. For distorted plates without a known model, prefer undistorted plates for Guided Solve.
+
+## Optional camera guide
+
+See [examples/guide.json](examples/guide.json). Change `reference_image` to the exact source filename. Dimensions refer to the EXR display window, not the data window.
+
+- `horizontal_fov_degrees` or `fx` in pixels (optional `fy`, `cx`, `cy`).
+- `lock_focal` defaults to true.
+- Optional `distortion`: OpenCV coefficients `[k1,k2,p1,p2]`; without this the guide assumes pinhole/undistorted images.
+- Optional `camera_to_world`: rigid 4×4 matrix, column-vector convention, OpenCV camera axes (+X right, +Y down, +Z forward). This aligns the solved world to the reference pose after solving. It does not constrain metric scale. A native 3D Camera Pin exporter will need to convert its coordinate conventions correctly.
+
+## Output
+
+- `cameras.json`: solved camera per registered frame, intrinsics in proxy/data-window pixel coordinates, original filename, original display/data windows, report.
+- `points.ply`: colored sparse point cloud in the same world frame as cameras.json.
+- `model_*`: raw COLMAP TXT files in the original, unaligned solve coordinate frame.
+- `frames.json`: source/proxy mapping.
+- `images/`: tracking proxies.
+- `database.db`, `sparse/`: reconstruction intermediates.
+
+Incomplete solves are explicitly reported and return exit code 2. Missing cameras are never invented. The reported reprojection error is a sparse-point average, not proof of production accuracy.
+
+## Status / validation
+
+Both modes were executed using PyCOLMAP 4.2.1 on a synthetic sequence of 10 frames (960×640, CPU); all ten cameras registered. The guide kept fx/fy at exactly 720 px and the reference transform matched the provided matrix. EXR overscan was checked using an actual OpenEXR file. Real-shot performance, Windows GPU acceleration and production-grade export still need validation.
+
+## Roadmap
+
+1. Windows GUI, preview and visual reprojection checks; native 3D Camera Pin / Nuke / Max interchange.
+2. Neural initialization and comparison: VGGT Commercial, MapAnything Apache, DA3 Base. Keep the geometric solver and optional calibrated-camera workflow.
+3. Dense geometry, masks, scale/origin control, mesh and Gaussian Splatting; per-frame error diagnostics and lens/STMap export.
+4. Long sequences, job cancellation, portable packaging, model downloads on demand.
+
+Research-only engines must remain separated from commercial workflows. No neural weights or third-party binaries are bundled.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+References: [COLMAP](https://colmap.github.io/), [VGGT](https://github.com/facebookresearch/vggt), [MapAnything](https://github.com/facebookresearch/map-anything).
