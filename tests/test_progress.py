@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import sqlite3
 import struct
@@ -31,7 +32,7 @@ class ProgressTests(unittest.TestCase):
     def test_db_observed_counts_and_preview(self):
         with tempfile.TemporaryDirectory() as d:
             dbpath=Path(d)/"database.db"
-            with sqlite3.connect(dbpath) as db:
+            with closing(sqlite3.connect(dbpath)) as db, db:
                 db.executescript("CREATE TABLE images(image_id INTEGER,name TEXT);CREATE TABLE keypoints(image_id INTEGER,rows INTEGER,cols INTEGER,data BLOB);CREATE TABLE matches(pair_id INTEGER);CREATE TABLE two_view_geometries(rows INTEGER);")
                 db.execute("INSERT INTO images VALUES (1,'00000000.png')")
                 db.execute("INSERT INTO keypoints VALUES (1,1,2,?)",(struct.pack("<ff",3,4),))
@@ -40,5 +41,8 @@ class ProgressTests(unittest.TestCase):
             s=db_stats(dbpath,True)
             self.assertEqual((s["detected"],s["matched"],s["verified"]),(1,1,1))
             self.assertEqual(s["feature_preview"][2],[(3.0,4.0)])
+            # Windows refuses to delete a database with an open connection.
+            dbpath.unlink()
+            self.assertFalse(dbpath.exists())
 
 if __name__=="__main__":unittest.main()

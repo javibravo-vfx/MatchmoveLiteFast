@@ -1,4 +1,5 @@
 """Observed solver progress and small diagnostic preview. No estimated percentages."""
+from contextlib import closing
 import io
 import json
 from pathlib import Path
@@ -34,7 +35,7 @@ def db_stats(path, with_preview=False):
     """Read only committed rows; do not interfere with COLMAP's transactions."""
     if not path.is_file():return {}
     try:
-        with sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=.05) as db:
+        with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=.05)) as db:
             db.execute("PRAGMA query_only=ON")
             d={}
             for key,sql in (("detected","SELECT count(*) FROM keypoints"),
