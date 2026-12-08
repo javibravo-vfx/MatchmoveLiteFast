@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "matchmove-lite-fast"
+version = "0.1.0"
+description = "Local VFX camera solving and scene reconstruction prototype"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "Pillow>=10", "pycolmap>=4.2,<4.3"]
+[project.optional-dependencies]
+exr = ["OpenEXR>=3.3"]
+[project.scripts]
+matchmove-lite-fast = "mlf.cli:main"
+[tool.setuptools.packages.find]
+include = ["mlf*"]

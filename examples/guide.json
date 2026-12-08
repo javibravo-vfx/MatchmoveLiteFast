@@ -1,0 +1,7 @@
+{
+  "reference_image": "plate.1001.exr",
+  "width": 3840,
+  "height": 2160,
+  "horizontal_fov_degrees": 48.0,
+  "lock_focal": true
+}

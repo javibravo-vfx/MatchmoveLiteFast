@@ -1,0 +1,151 @@
+"""External COLMAP backend; no bundled GPU runtime."""
+from pathlib import Path
+import shutil
+import subprocess
+import numpy as np
+from .camera import colmap_c2w, anchor_transform
+
+
+def commands(exe, job, guide, frames, sequential=True):
+    images = job / "images"
+    db = job / "database.db"
+    sparse = job / "sparse"
+    extract = [exe,"feature_extractor","--database_path",str(db),"--image_path",str(images),
+               "--ImageReader.single_camera","1","--ImageReader.camera_model",
+               ("OPENCV" if guide.distortion is not None else "PINHOLE") if guide else "SIMPLE_RADIAL"]
+    mapper = [exe,"mapper","--database_path",str(db),"--image_path",str(images),"--output_path",str(sparse)]
+    if guide:
+        extract += ["--ImageReader.camera_params",guide.params(frames[0]["window"])]
+        mapper += ["--Mapper.ba_refine_focal_length", "0" if guide.lock_focal else "1",
+                   "--Mapper.ba_refine_principal_point","0","--Mapper.ba_refine_extra_params","0"]
+    matcher = [exe,"sequential_matcher" if sequential else "exhaustive_matcher","--database_path",str(db)]
+    return [extract,matcher,mapper]
+
+
+def execute(cmd, log):
+    print("Running",cmd[1],flush=True)
+    with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,
+                          encoding="utf-8",errors="replace") as p:
+        for line in p.stdout:
+            print(line,end="",flush=True)
+            log.write(line)
+            log.flush()
+        code = p.wait()
+    if code:
+        raise RuntimeError(f"COLMAP command {cmd[1]} failed ({code}); see solve.log")
+
+
+def rows(path):
+    return [line.strip() for line in Path(path).read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
+
+
+def read_model(folder):
+    cameras = {}
+    for line in rows(folder/"cameras.txt"):
+        c,model,w,h,*p = line.split()
+        cameras[int(c)] = {"model":model,"width":int(w),"height":int(h),"params":list(map(float,p))}
+    lines = (folder/"images.txt").read_text(encoding="utf-8").splitlines()
+    images = []
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        i += 1
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split(maxsplit=9)
+        if len(fields) != 10:
+            raise ValueError("Invalid COLMAP image record")
+        image_id,*q,t1,t2,t3,camera_id,name = fields
+        # Every image has a second line, even if its observations are empty.
+        observations = lines[i].split() if i < len(lines) else []
+        i += 1
+        images.append({"id":int(image_id),"proxy":name,"camera":cameras[int(camera_id)],
+                       "camera_to_world":colmap_c2w(list(map(float,q)),list(map(float,[t1,t2,t3]))),
+                       "observations":len(observations)//3})
+    points = []
+    for line in rows(folder/"points3D.txt"):
+        p = line.split()
+        points.append({"xyz":list(map(float,p[1:4])),"rgb":list(map(int,p[4:7])),
+                       "error":float(p[7]),"track_length":(len(p)-8)//2})
+    return images,points
+
+
+def solve_external(exe, job, frames, guide=None, sequential=True):
+    exe = shutil.which(str(exe)) or (str(Path(exe).resolve()) if Path(exe).is_file() else None)
+    if not exe:
+        raise FileNotFoundError("COLMAP executable not found. Install COLMAP and pass --colmap.")
+    sparse = job/"sparse"
+    sparse.mkdir()
+    with (job/"solve.log").open("w", encoding="utf-8") as log:
+        for cmd in commands(exe,job,guide,frames,sequential):
+            execute(cmd,log)
+        candidates = []
+        for model in sorted(sparse.iterdir()):
+            if not model.is_dir() or not (model/"images.bin").exists():
+                continue
+            dest = job/("model_"+model.name)
+            dest.mkdir()
+            execute([exe,"model_converter","--input_path",str(model),"--output_path",str(dest),"--output_type","TXT"],log)
+            images,points = read_model(dest)
+            candidates.append((images,points,dest))
+    return select_model(candidates, frames, guide)
+
+
+def select_model(candidates, frames, guide):
+    if not candidates:
+        raise RuntimeError("No camera reconstruction found")
+    if guide:
+        ref = next(f["proxy"] for f in frames if f["source"] == guide.reference_image)
+        candidates = [x for x in candidates if any(im["proxy"] == ref for im in x[0])]
+        if not candidates:
+            raise RuntimeError("Reference frame was not registered; no guided result exported")
+    images,points,model = max(candidates,key=lambda c:(len(c[0]),len(c[1])))
+    if guide and guide.camera_to_world is not None:
+        refcam = next(x["camera_to_world"] for x in images if x["proxy"] == ref)
+        transform = anchor_transform(refcam,guide.camera_to_world)
+        for im in images:
+            im["camera_to_world"] = transform @ im["camera_to_world"]
+        for pt in points:
+            pt["xyz"] = (transform @ np.array([*pt["xyz"],1]))[:3].tolist()
+    return images,points,model
+
+
+def solve_pycolmap(job, frames, guide=None, sequential=True, cpu=False):
+    """Use the Python binding, with CPU fallback when CUDA is not installed."""
+    import pycolmap as pc
+    device = pc.Device.cpu if cpu else pc.Device.auto
+    db = job/"database.db"
+    sparse = job/"sparse"
+    sparse.mkdir()
+    reader = pc.ImageReaderOptions()
+    if guide:
+        reader.camera_model = "OPENCV" if guide.distortion is not None else "PINHOLE"
+        reader.camera_params = guide.params(frames[0]["window"])
+    print("Extracting features", flush=True)
+    pc.extract_features(db,job/"images",camera_mode=pc.CameraMode.SINGLE,
+                        reader_options=reader,device=device)
+    print("Matching features", flush=True)
+    match = pc.match_sequential if sequential else pc.match_exhaustive
+    match(db,device=device)
+    opts = pc.IncrementalPipelineOptions()
+    opts.min_model_size = min(10,len(frames))
+    if guide:
+        opts.ba_refine_focal_length = not guide.lock_focal
+        opts.ba_refine_principal_point = False
+        opts.ba_refine_extra_params = False
+        opts.mapper.abs_pose_refine_focal_length = not guide.lock_focal
+        opts.mapper.abs_pose_refine_extra_params = False
+        if guide.lock_focal:
+            with pc.Database.open(db) as database:
+                opts.constant_cameras = {c.camera_id for c in database.read_all_cameras()}
+    print("Solving cameras", flush=True)
+    models = pc.incremental_mapping(db,job/"images",sparse,options=opts)
+    candidates=[]
+    for idx, model in models.items():
+        dest = job/f"model_{idx}"
+        dest.mkdir()
+        model.write_text(dest)
+        images,points=read_model(dest)
+        candidates.append((images,points,dest))
+    return select_model(candidates,frames,guide)
