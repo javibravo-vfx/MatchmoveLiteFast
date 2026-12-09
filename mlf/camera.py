@@ -63,6 +63,53 @@ class Guide:
         return ",".join(str(v) for v in params)
 
 
+@dataclass
+class Lens:
+    """Known lens for Automatic Solve. fx is in display-window pixels.
+
+    sensor_mm is the width of the film back that the display window covers.
+    By default the focal length is locked and only radial distortion is solved.
+    """
+    fx: float
+    width: int
+    height: int
+    refine: bool = False
+    focal_mm: float | None = None
+    sensor_mm: float | None = None
+
+    @classmethod
+    def from_values(cls, display, focal_mm=None, sensor_mm=None, hfov=None, fx=None, refine=False):
+        w, h = map(int, display)
+        if min(w, h) <= 0:
+            raise ValueError("Invalid plate dimensions")
+        if fx is not None:
+            f = float(fx)
+        elif hfov is not None:
+            hfov = float(hfov)
+            if not 0 < hfov < 180:
+                raise ValueError("Horizontal FOV must be between 0 and 180 degrees")
+            f = w / (2 * math.tan(math.radians(hfov) / 2))
+        elif focal_mm is not None or sensor_mm is not None:
+            if focal_mm is None or sensor_mm is None:
+                raise ValueError("A known lens needs both focal length and sensor width (mm)")
+            focal_mm, sensor_mm = float(focal_mm), float(sensor_mm)
+            if focal_mm <= 0 or sensor_mm <= 0:
+                raise ValueError("Focal length and sensor width must be positive")
+            f = focal_mm / sensor_mm * w
+        else:
+            return None
+        if not math.isfinite(f) or f <= 0:
+            raise ValueError("Invalid focal length")
+        return cls(f, w, h, bool(refine),
+                   float(focal_mm) if focal_mm is not None else None,
+                   float(sensor_mm) if sensor_mm is not None else None)
+
+    def params(self, window):
+        # SIMPLE_RADIAL f,cx,cy,k relative to the proxy (data window).
+        x, y = window[0], window[1]
+        return ",".join(str(v) for v in (self.fx, self.width / 2 - x, self.height / 2 - y, 0.0))
+
+
 def quaternion_rotation(q):
     q = np.asarray(q, dtype=float)
     q /= np.linalg.norm(q)

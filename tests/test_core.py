@@ -69,8 +69,11 @@ class Tests(unittest.TestCase):
             self.assertEqual(display,(6,6))
 
     def test_linear_proxy(self):
+        # Mid grey is untouched; 1.0 keeps headroom thanks to the highlight rolloff.
         result=linear_proxy(np.array([[[0,.18,1]]]),"linear-srgb",0)
-        np.testing.assert_allclose(result,[ [[0,118,255]] ],atol=1)
+        np.testing.assert_allclose(result,[ [[0,118,237]] ],atol=1)
+        bright=linear_proxy(np.array([[[1,2,8]]]),"linear-srgb",0)[0,0]
+        self.assertTrue(bright[0]<bright[1]<bright[2]<=255)
 
 
 if __name__=="__main__":

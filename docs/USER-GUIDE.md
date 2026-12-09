@@ -15,6 +15,18 @@ Drag a plate folder, a single numbered frame (expands to matching filenames), or
 
 No guide is required. A single reference camera cannot establish absolute scene scale. Both modes assume a static scene, sufficient image overlap and parallax, consistent plate dimensions, and a fixed lens unless otherwise noted.
 
+## Matchmove settings
+
+- **Quality:** Fast (3000 features, 1600 px SIFT), Balanced (4096, 2400 px, default) or High (8192, 3200 px). Keypoints are rescaled to full proxy resolution, so cameras keep full-resolution intrinsics.
+- **Solver:** Incremental (default, most robust) or Global (GLOMAP; faster on long shots). If Global finds no model, the solve falls back to Incremental.
+- **Keyframes first:** ordered shots over 48 frames solve about 40 evenly spaced frames, then register the rest and refine everything. If registering the in-betweens fails, the keyframe solve is kept and the missing frames are reported.
+- **Matching:** the fast approximate matcher runs in its own process using all CPU threads. If it stops unexpectedly (seen on some Windows systems), matching continues with exact brute-force matching, reusing pairs already stored. Tick *Exact matching* to always use the exact matcher.
+- **Thresholds:** solves use matchmove triangulation angles (4° initial pair, 0.5° points) instead of COLMAP's photogrammetry defaults (16° / 1.5°), then retry at 1.5° / 0.3°.
+
+## Known lens (Automatic Solve)
+
+With little parallax, focal length and depth cannot be separated reliably: a dolly can solve with a convincing low error and the wrong lens. If you know the lens, enter the focal length and the **sensor width covered by the plate's display window** (for example 36 mm full frame). The focal length is locked; radial distortion is still solved. Tick *Refine focal from plates* to use it only as a starting value. CLI: `--focal-mm 35 --sensor-mm 36`, or `--hfov`, or `--fx` in pixels; `--refine-lens`.
+
 ## Quick start (Windows / Linux)
 
 Install Python 3.10+ (a version with PyCOLMAP wheels, such as 3.12, is recommended).
@@ -28,7 +40,7 @@ python -m venv .venv
 
 On Linux use `.venv/bin/python`. For an external CUDA-enabled COLMAP executable use `--colmap PATH`. PyCOLMAP defaults to its available device; `--cpu` explicitly selects CPU. GPU availability depends on the installed build. Use `--stills` for unordered photographs (exhaustive matching); the default uses sequential matching. Use a **new** output folder for every run.
 
-Input: one shot of EXR, PNG, JPEG, or TIFF images (naturally sorted). RGB EXRs with differing data and display windows are supported; images stay at the native data-window resolution. The tracking proxy uses simple ACEScg-to-linear-sRGB and sRGB encoding (not an ACES display transform); use `--exr-colorspace linear-srgb` if applicable, and `--exposure` for bright/dark plates. Source files are never modified. Multipart/deep EXRs, varying windows, lens breathing, zoom and anamorphic calibration are not yet supported. For distorted plates without a known model, prefer undistorted plates for Guided Solve.
+Input: one shot of EXR, PNG, JPEG, or TIFF images (naturally sorted). RGB EXRs with differing data and display windows are supported; images stay at the native data-window resolution. The tracking proxy uses simple ACEScg-to-linear-sRGB, a soft highlight rolloff above 0.7 (no hard clip) and sRGB encoding (not an ACES display transform); use `--exr-colorspace linear-srgb` if applicable, and `--exposure` (stops) or `--exposure auto` (one value for the whole shot, from the middle frame) for bright/dark plates. Source files are never modified. Multipart/deep EXRs, varying windows, lens breathing, zoom and anamorphic calibration are not yet supported. For distorted plates without a known model, prefer undistorted plates for Guided Solve.
 
 ## Optional camera guide
 
@@ -41,6 +53,12 @@ See [../examples/guide.json](../examples/guide.json). Change `reference_image` t
 
 ## Output
 
+- `camera.nk`: Nuke script with Root format and frame range, plate Read (when the plates form one numbered sequence), points ReadGeo, Camera3 (rot_order XYZ, focal/aperture; overscan principal point as win_translate) and ScanlineRender. Without a known sensor the horizontal aperture is Nuke's default 24.576 mm; the field of view is exact either way.
+- `camera.chan`: frame, translate, rotate (degrees, rot_order XYZ). Set the Nuke camera's rotation order to XYZ before importing.
+- `camera_3dsmax.ms`: run in 3ds Max (Scripting > Run Script). Creates MLF_Root, an animated MLF_Camera (horizontal FOV, render size) and an MLF_Points marker mesh. Scale is arbitrary: scale MLF_Root to your set.
+- `points_yup.obj`: one small triangle per sparse point, Y-up, for Nuke ReadGeo, Houdini, Blender, etc.
+- `review/*.jpg` and `review/errors.csv`: per-frame validation. Cyan = tracked feature, yellow = reprojection residual (exaggerated 4x). Long yellow lines mark bad frames. The app opens the worst frame after a solve; scrub with the slider.
+- Exported Nuke/Max cameras are pinhole: use undistorted plates, or apply the solved distortion stored in `cameras.json`.
 - `cameras.json`: solved camera per registered frame, intrinsics in proxy/data-window pixel coordinates, original filename, original display/data windows, report.
 - `points.ply`: colored sparse point cloud in the same world frame as cameras.json.
 - `model_*`: raw COLMAP TXT files in the original, unaligned solve coordinate frame.
@@ -56,10 +74,10 @@ Both modes were executed using PyCOLMAP 4.2.1 on a synthetic sequence of 10 fram
 
 ## Roadmap
 
-1. 2D/3D preview and visual reprojection checks; native 3D Camera Pin / Nuke / Max interchange.
+1. 3D viewport preview; native 3D Camera Pin interchange; FBX/Alembic camera export.
 2. Neural initialization and comparison: VGGT Commercial, MapAnything Apache, DA3 Base. Keep the geometric solver and optional calibrated-camera workflow.
-3. Dense geometry, masks, scale/origin control, mesh and Gaussian Splatting; per-frame error diagnostics and lens/STMap export.
-4. Long sequences, job cancellation, portable packaging, model downloads on demand.
+3. Dense geometry, masks, scale/origin control, mesh and Gaussian Splatting; lens distortion / STMap export.
+4. Parallax-based keyframe selection, rolling-shutter and zoom/breathing models.
 
 Research-only engines must remain separated from commercial workflows. No neural weights are bundled; the portable package includes the required PyCOLMAP and Qt runtimes.
 

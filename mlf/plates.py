@@ -15,13 +15,45 @@ def natural_key(path):
     return [int(s) if s.isdigit() else s.casefold() for s in re.split(r"(\d+)", path.name)]
 
 
-def linear_proxy(rgb, colorspace, exposure):
+SHOULDER = .7
+
+
+def to_linear_srgb(rgb, colorspace):
     rgb = np.nan_to_num(rgb.astype(np.float32), nan=0, posinf=1e6, neginf=0)
-    if colorspace == "acescg":
-        rgb = rgb @ AP1_TO_SRGB.T
-    rgb = np.clip(rgb * 2.0**exposure, 0, 1)
-    rgb = np.where(rgb <= .0031308, 12.92*rgb, 1.055*rgb**(1/2.4)-.055)
+    return rgb @ AP1_TO_SRGB.T if colorspace == "acescg" else rgb
+
+
+def highlight_rolloff(x):
+    """Identity below the shoulder, smooth Reinhard compression above it.
+
+    Keeps texture in bright skies and practicals instead of clipping it to a
+    flat 1.0, which would remove trackable features. Never reaches 1.0."""
+    x = np.maximum(x, 0)
+    k = SHOULDER
+    t = np.maximum(x - k, 0) / (1 - k)
+    return np.where(x <= k, x, k + (1 - k) * t / (1 + t))
+
+
+def linear_proxy(rgb, colorspace, exposure):
+    rgb = to_linear_srgb(rgb, colorspace) * np.float32(2.0**exposure)
+    rgb = highlight_rolloff(rgb)
+    rgb = np.where(rgb <= .0031308, 12.92*rgb, 1.055*np.power(rgb, 1/2.4)-.055)
     return np.rint(np.clip(rgb, 0, 1)*255).astype(np.uint8)
+
+
+def auto_exposure(path, colorspace):
+    """One exposure for the whole shot (no flicker): median luminance -> 0.18."""
+    if path.suffix.lower() != ".exr":
+        return 0.0
+    import OpenEXR
+    with OpenEXR.File(str(path), separate_channels=True) as f:
+        channels = f.channels()
+        rgb = np.stack([channels[c].pixels for c in "RGB"], axis=-1)
+    lum = to_linear_srgb(rgb, colorspace) @ np.array([.2126, .7152, .0722], np.float32)
+    lum = lum[np.isfinite(lum) & (lum > 1e-6)]
+    if not lum.size:
+        return 0.0
+    return float(np.clip(np.log2(.18 / np.median(lum)), -6, 6))
 
 
 def read_plate(path, colorspace, exposure):
@@ -82,6 +114,11 @@ def prepare(source, target, colorspace="acescg", exposure=0, step=1, selection=N
         raise ValueError("At least two overlapping views are required")
     target = Path(target)
     target.mkdir()
+    if exposure == "auto":
+        try:exposure=auto_exposure(files[len(files)//2],colorspace)
+        except (OSError,ImportError,ValueError):exposure=0.0
+        print(f"Auto exposure: {exposure:+.2f} stops",flush=True)
+    exposure=float(exposure)
     frames = []
     if progress:progress.emit("Preparing plates",done=0,total=len(files))
     for i, path in enumerate(files):

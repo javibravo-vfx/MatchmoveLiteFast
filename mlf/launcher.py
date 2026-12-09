@@ -16,6 +16,9 @@ def main():
         if not window.grab().save(sys.argv[2]):
             raise RuntimeError("Could not capture UI")
         return 0
+    if len(sys.argv)>2 and sys.argv[1]=="--match-step":
+        from mlf.match_step import main as match
+        return match(sys.argv[2])
     if len(sys.argv)>1 and sys.argv[1]=="--worker":
         with open(sys.argv[2],"w",encoding="utf-8",buffering=1) as log:
             sys.stdout=sys.stderr=log

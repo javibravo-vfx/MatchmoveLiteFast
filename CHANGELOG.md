@@ -1,3 +1,15 @@
+## Unreleased (0.2.0) — Matchmove solving
+
+- Matchmove thresholds by default: COLMAP's photogrammetry settings (16° initial pair, 1.5° point filter) rejected typical dolly and handheld plates. Solves now start at 4° / 0.5° and retry at 1.5° / 0.3°, in Automatic and Guided modes.
+- Much faster matching: fast approximate matcher with all CPU threads, run in a separate process; if it stops unexpectedly the solve falls back to exact matching automatically. Exact matching remains available.
+- Quality presets (Fast / Balanced / High) cap features and SIFT image size; intrinsics stay in full-resolution pixels.
+- Known lens for Automatic Solve: focal length + sensor width (or FOV / pixels) locks the focal length while still solving distortion. Low-parallax shots cannot separate focal length from depth on their own.
+- Shots over 48 frames solve about 40 keyframes first, then register the remaining frames.
+- Optional global solver (GLOMAP in COLMAP 4), with automatic fallback to incremental.
+- Exports: Nuke script (.nk with Camera3, plate Read, points ReadGeo, ScanlineRender), Nuke .chan (rot_order XYZ), 3ds Max script (.ms: animated camera, points mesh, MLF_Root for scale), Y-up OBJ point markers.
+- Validation: per-frame mean/max reprojection error in cameras.json, review/errors.csv, and review overlays (tracked features and residuals). The app opens the worst frame after a solve and lets you scrub all frames.
+- Tracking proxies: soft highlight rolloff instead of clipping at 1.0, and optional auto exposure for EXR shots (one value per shot).
+
 ## 0.1.5 — Optional CUDA and foreground masks
 
 - Download the official Windows COLMAP 4.2.1 CUDA engine on demand; GPU SIFT extraction/matching, CPU camera reconstruction. Force CPU remains available.

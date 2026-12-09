@@ -11,9 +11,9 @@ import time
 
 from PySide6.QtCore import Qt, QTimer, QPoint
 from PySide6.QtGui import QAction, QTextCursor, QPixmap, QPainter, QColor
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QFileDialog, QFrame,
-    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
-    QProgressBar, QPushButton, QScrollArea, QSplitter, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
+    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
+    QProgressBar, QPushButton, QScrollArea, QSlider, QSplitter, QToolButton, QVBoxLayout, QWidget)
 from . import __version__, theme, update, engines
 from .progress import Reader, STAGES
 
@@ -25,6 +25,8 @@ class PlatePreview(QWidget):
         self.setMinimumHeight(130)
     def set_preview(self,data):
         self.pix.loadFromData(data,"PNG");self.update()
+    def set_file(self,path):
+        self.pix=QPixmap(str(path));self.update()
     def clear(self):
         self.pix=QPixmap();self.update()
     def paintEvent(self,event):
@@ -65,6 +67,7 @@ class Window(QMainWindow):
         self.cancelled=False
         self.phase="Ready"
         self.busy=False
+        self.review_files=[];self.review_errors={};self.review_dir=None
         self.jobs=queue.Queue()
         self.download_updates=queue.Queue()
         self.timer=QTimer(self)
@@ -133,6 +136,9 @@ class Window(QMainWindow):
         self.detail=QLabel("Select overlapping plates to start.");self.detail.setWordWrap(True);lv.addWidget(self.detail)
         self.stage_bar=QProgressBar();self.stage_bar.setRange(0,100);self.stage_bar.setValue(0);self.stage_bar.setTextVisible(False);lv.addWidget(self.stage_bar)
         self.preview=PlatePreview();lv.addWidget(self.preview,4)
+        self.review_slider=QSlider(Qt.Orientation.Horizontal);self.review_slider.setEnabled(False);self.review_slider.hide()
+        self.review_slider.setToolTip("Scrub solved frames: cyan = tracked feature, yellow = reprojection residual (x4)")
+        self.review_slider.valueChanged.connect(self.show_review);lv.addWidget(self.review_slider)
         self.preview_caption=QLabel("Tracking preview");self.preview_caption.setObjectName("note");lv.addWidget(self.preview_caption)
         self.log=QPlainTextEdit();self.log.setReadOnly(True);self.log.setAcceptDrops(False);self.log.setMaximumBlockCount(10000)
         self.log.setPlaceholderText("Open a plate folder, choose a solve mode and press Solve.\nProgress and reconstruction statistics will appear here.")
@@ -152,6 +158,8 @@ class Window(QMainWindow):
             self.selection=saved;self.selected_label.setText(f"{len(saved)} selected frames · {saved[0]}")
         self.plates.textChanged.connect(self.clear_selection)
         self.stills=QCheckBox("Unordered photos");sec.addWidget(self.stills)
+        self.auto_exposure=QCheckBox("Auto exposure for tracking proxies (EXR)");self.auto_exposure.setChecked(bool(self.prefs.get("auto_exposure",True)));sec.addWidget(self.auto_exposure)
+        self.auto_exposure.setToolTip("One exposure for the whole shot so dark or bright plates still give features. Plates are never modified.")
         sec=self.section(sv,"CAMERA SOLVE")
         seg=QFrame();seg.setObjectName("seg");sh=QHBoxLayout(seg);sh.setContentsMargins(3,3,3,3);sh.setSpacing(2)
         self.mode=QButtonGroup(self)
@@ -164,9 +172,40 @@ class Window(QMainWindow):
         self.guide_group=sec.itemAt(sec.count()-1).layout()
         self.guide_label=sec.itemAt(sec.count()-2).widget()
         self.mode.buttonToggled.connect(lambda *_:self.update_mode());self.update_mode()
+        grid=QGridLayout();grid.setHorizontalSpacing(8);grid.setVerticalSpacing(6)
+        self.quality=QComboBox();self.quality.addItems(["Fast","Balanced","High"])
+        self.quality.setCurrentText(self.prefs.get("quality","Balanced") if self.prefs.get("quality") in ("Fast","Balanced","High") else "Balanced")
+        self.quality.setToolTip("Feature density. Fast: 3000 features at 1600 px · Balanced: 4096 at 2400 px · High: 8192 at 3200 px")
+        self.solver=QComboBox();self.solver.addItems(["Incremental","Global"])
+        self.solver.setCurrentText(self.prefs.get("solver","Incremental") if self.prefs.get("solver") in ("Incremental","Global") else "Incremental")
+        self.solver.setToolTip("Incremental is the robust default. Global (GLOMAP) is faster on long shots and falls back to incremental.")
+        for row,(label,widget) in enumerate((("Quality",self.quality),("Solver",self.solver))):
+            l=QLabel(label);l.setObjectName("rowLabel");grid.addWidget(l,row,0);grid.addWidget(widget,row,1)
+        grid.setColumnStretch(1,1);sec.addLayout(grid)
+        self.keyframes=QCheckBox("Solve keyframes first (long shots)");self.keyframes.setChecked(bool(self.prefs.get("keyframes",True)));sec.addWidget(self.keyframes)
+        self.keyframes.setToolTip("Shots over 48 frames: solve ~40 evenly spaced frames, then register the rest. Faster and more stable.")
+        self.exact=QCheckBox("Exact matching (slow)");self.exact.setChecked(bool(self.prefs.get("exact_matching",False)));sec.addWidget(self.exact)
+        self.exact.setToolTip("Brute-force CPU matching. Fast matching already falls back to exact automatically if it fails.")
         self.cpu=QCheckBox("Force CPU");self.cpu.setChecked(bool(self.prefs.get("force_cpu",False)));sec.addWidget(self.cpu)
         self.cuda_button=QPushButton();self.cuda_button.clicked.connect(lambda:self.install_engine("cuda"));sec.addWidget(self.cuda_button)
         self.cuda_note=QLabel();self.cuda_note.setWordWrap(True);self.cuda_note.setObjectName("note");sec.addWidget(self.cuda_note)
+        sec=self.section(sv,"LENS")
+        self.lens_known=QCheckBox("Known lens");self.lens_known.setChecked(bool(self.prefs.get("lens_known",False)));sec.addWidget(self.lens_known)
+        self.lens_known.setToolTip("Low-parallax shots cannot separate focal length from depth. A known lens makes the camera reliable.")
+        grid=QGridLayout();grid.setHorizontalSpacing(8);grid.setVerticalSpacing(6)
+        self.focal_mm=QDoubleSpinBox();self.focal_mm.setRange(1,2000);self.focal_mm.setDecimals(2);self.focal_mm.setSuffix(" mm")
+        self.focal_mm.setValue(float(self.prefs.get("focal_mm",35.0)))
+        self.sensor_mm=QDoubleSpinBox();self.sensor_mm.setRange(1,100);self.sensor_mm.setDecimals(3);self.sensor_mm.setSuffix(" mm")
+        self.sensor_mm.setValue(float(self.prefs.get("sensor_mm",36.0)))
+        self.sensor_mm.setToolTip("Film back width covered by the plate's display window (e.g. full frame 36, Super 35 ~24.9, ARRI Alexa 35 open gate 27.99)")
+        for row,(label,widget) in enumerate((("Focal length",self.focal_mm),("Sensor width",self.sensor_mm))):
+            l=QLabel(label);l.setObjectName("rowLabel");grid.addWidget(l,row,0);grid.addWidget(widget,row,1)
+        grid.setColumnStretch(1,1);sec.addLayout(grid)
+        self.refine_lens=QCheckBox("Refine focal from plates");self.refine_lens.setChecked(bool(self.prefs.get("refine_lens",False)));sec.addWidget(self.refine_lens)
+        self.lens_note=QLabel("Locked focal; distortion is still solved. Guided Solve uses its reference camera instead.")
+        self.lens_note.setWordWrap(True);self.lens_note.setObjectName("note");sec.addWidget(self.lens_note)
+        self.lens_widgets=(self.focal_mm,self.sensor_mm,self.refine_lens)
+        self.lens_known.toggled.connect(lambda *_:self.update_mode());self.update_mode()
         sec=self.section(sv,"FOREGROUND MASKS")
         self.mask=QCheckBox("Exclude people / vehicles / animals");self.mask.setChecked(bool(self.prefs.get("mask_foreground",False)));sec.addWidget(self.mask)
         self.mask_rotate=QCheckBox("Rotate mask input 180°");self.mask_rotate.setChecked(bool(self.prefs.get("mask_rotate",False)));sec.addWidget(self.mask_rotate)
@@ -177,7 +216,7 @@ class Window(QMainWindow):
         self.refresh_engines()
         sec=self.section(sv,"OUTPUT")
         self.output=self.path_field(sec,"New output folder","output","output")
-        note=QLabel("Exports camera animation (JSON) and a sparse point cloud (PLY).");note.setObjectName("note");note.setWordWrap(True);sec.addWidget(note)
+        note=QLabel("Exports Nuke (.nk + .chan), 3ds Max (.ms), points (OBJ/PLY), cameras.json and per-frame review images.");note.setObjectName("note");note.setWordWrap(True);sec.addWidget(note)
         sv.addStretch(1)
         scroll.setWidget(inner)
         controls=QVBoxLayout();controls.setContentsMargins(10,6,10,10);controls.setSpacing(6)
@@ -234,6 +273,10 @@ class Window(QMainWindow):
         enabled=self.mode.checkedId()==1
         self.guide_label.setEnabled(enabled)
         for i in range(self.guide_group.count()):self.guide_group.itemAt(i).widget().setEnabled(enabled)
+        if hasattr(self,"lens_known"):
+            idle=not (self.busy or self.process is not None)
+            self.lens_known.setEnabled(not enabled and idle)
+            for w in self.lens_widgets:w.setEnabled(not enabled and idle and self.lens_known.isChecked())
 
     def show_menu(self):
         self.menu.popup(self.gear.mapToGlobal(QPoint(0,self.gear.height())))
@@ -260,7 +303,7 @@ class Window(QMainWindow):
         except (OSError,ValueError) as e:
             QMessageBox.warning(self,"Plates",str(e));return
         self.plates.setText(str(folder))
-        self.clear_selection()
+        self.clear_selection();self.clear_review()
         if selected is not None:
             self.selection=[p.name for p in selected]
             self.selected_label.setText(f"{len(selected)} selected frames · {selected[0].name}" if selected else "No matching frames")
@@ -291,7 +334,7 @@ class Window(QMainWindow):
     def save(self,*_):
         try:
             self.data.mkdir(exist_ok=True)
-            self.settings.write_text(json.dumps({"plates":self.plates.text(),"output":self.output.text(),"guide":self.guide.text(),"mode":self.mode.checkedButton().text(),"automatic_updates":self.auto.isChecked(),"selection":self.selection,"force_cpu":self.cpu.isChecked(),"mask_foreground":self.mask.isChecked(),"mask_rotate":self.mask_rotate.isChecked()},indent=2),encoding="utf-8")
+            self.settings.write_text(json.dumps({"plates":self.plates.text(),"output":self.output.text(),"guide":self.guide.text(),"mode":self.mode.checkedButton().text(),"automatic_updates":self.auto.isChecked(),"selection":self.selection,"force_cpu":self.cpu.isChecked(),"mask_foreground":self.mask.isChecked(),"mask_rotate":self.mask_rotate.isChecked(),"quality":self.quality.currentText(),"solver":self.solver.currentText(),"keyframes":self.keyframes.isChecked(),"exact_matching":self.exact.isChecked(),"auto_exposure":self.auto_exposure.isChecked(),"lens_known":self.lens_known.isChecked(),"focal_mm":self.focal_mm.value(),"sensor_mm":self.sensor_mm.value(),"refine_lens":self.refine_lens.isChecked()},indent=2),encoding="utf-8")
         except OSError: pass
 
     def closeEvent(self,event):
@@ -308,6 +351,8 @@ class Window(QMainWindow):
         self.plates.setEnabled(not active);self.output.setEnabled(not active)
         self.open_btn.setEnabled(not active);self.open_files_btn.setEnabled(not active)
         self.cpu.setEnabled(not active);self.mask.setEnabled(not active)
+        for w in (self.quality,self.solver,self.keyframes,self.exact,self.auto_exposure,self.stills):w.setEnabled(not active)
+        self.update_mode()
         self.refresh_engines()
         if active:self.cuda_button.setEnabled(False);self.mask_button.setEnabled(False);self.mask_rotate.setEnabled(False)
 
@@ -324,6 +369,13 @@ class Window(QMainWindow):
                 QMessageBox.warning(self,"Guide","Choose the reference camera JSON.");return
             opts+=["--guide",self.guide.text()]
         if self.stills.isChecked():opts.append("--stills")
+        opts+=["--quality",self.quality.currentText().lower(),"--solver",self.solver.currentText().lower()]
+        if not self.keyframes.isChecked():opts.append("--no-keyframes")
+        if self.exact.isChecked():opts.append("--exact-matching")
+        if self.auto_exposure.isChecked():opts+=["--exposure","auto"]
+        if self.mode.checkedId()==0 and self.lens_known.isChecked():
+            opts+=["--focal-mm",f"{self.focal_mm.value():g}","--sensor-mm",f"{self.sensor_mm.value():g}"]
+            if self.refine_lens.isChecked():opts.append("--refine-lens")
         if self.cpu.isChecked():opts.append("--cpu")
         elif os.name=="nt" and (gpu:=engines.cuda_path(self.data)):opts.extend(["--cuda-engine",str(gpu)])
         if self.mask.isChecked():
@@ -335,7 +387,7 @@ class Window(QMainWindow):
             if self.mask_rotate.isChecked():opts.append("--mask-rotate")
         self.save();self.log.clear()
         self.drop_token+=1
-        self.preview.clear();self.preview_caption.setText("Tracking preview")
+        self.preview.clear();self.preview_caption.setText("Tracking preview");self.clear_review()
         self.phase="Preparing plates";self.phase_label.setText(self.phase)
         self.detail.setText("Opening plates…");self.stage_bar.setRange(0,0)
         self.started=time.monotonic();self.cancelled=False;self.finish_deadline=None
@@ -417,6 +469,7 @@ class Window(QMainWindow):
             if state.get("retry_pairs") and state.get("attempt")=="Wide-baseline retry":parts.append(f"{state['retry_pairs']} candidate pairs")
         if phase=="Solving cameras" and state.get("mapping_updates") is not None:parts.append(f"{state['mapping_updates']} mapping updates (current model)")
         if phase in ("Exporting","Complete") and "registered" in state:parts.append(f"{state['registered']} registered · {state['points']:,} 3D points")
+        if phase=="Complete" and state.get("worst_error") is not None:parts.append(f"worst frame {state.get('worst_source')} · {state['worst_error']:.2f} px")
         if state.get("error"):parts.append(state["error"])
         self.detail.setText("  ·  ".join(parts) or state.get("activity","Working…"))
         if state.get("preview"):
@@ -455,7 +508,36 @@ class Window(QMainWindow):
         try:self.log_path.unlink()
         except OSError:pass
         self.process=None
-        self.refresh_engines()
+        self.refresh_engines();self.update_mode()
+        if code in (0,2) and not self.cancelled:self.load_review(Path(self.output.text()))
+
+    def clear_review(self):
+        self.review_files=[];self.review_errors={};self.review_dir=None
+        self.review_slider.blockSignals(True);self.review_slider.setRange(0,0);self.review_slider.blockSignals(False)
+        self.review_slider.setEnabled(False);self.review_slider.hide()
+
+    def load_review(self,job):
+        try:
+            data=json.loads((job/"cameras.json").read_text(encoding="utf-8"))
+            frames=sorted(data["frames"],key=lambda f:f["proxy"])
+        except (OSError,ValueError,KeyError):return
+        files=[];errors={}
+        for f in frames:
+            path=job/"review"/(Path(f["proxy"]).stem+".jpg")
+            if path.is_file():
+                files.append((path,f.get("source",f["proxy"])));errors[str(path)]=f.get("reprojection_error_px")
+        if not files:return
+        self.review_files=files;self.review_errors=errors;self.review_dir=job
+        worst=max(range(len(files)),key=lambda i:errors[str(files[i][0])] or 0)
+        self.review_slider.blockSignals(True);self.review_slider.setRange(0,len(files)-1);self.review_slider.setValue(worst);self.review_slider.blockSignals(False)
+        self.review_slider.setEnabled(True);self.review_slider.show();self.show_review(worst)
+
+    def show_review(self,index):
+        if not (0<=index<len(self.review_files)):return
+        path,source=self.review_files[index]
+        self.preview.set_file(path)
+        err=self.review_errors.get(str(path))
+        self.preview_caption.setText(f"Review {index+1}/{len(self.review_files)} · {source}"+(f" · {err:.2f} px mean error" if err is not None else "")+" · yellow = residual x4")
 
     def check(self,manual=True):
         if self.busy or self.process is not None:return
