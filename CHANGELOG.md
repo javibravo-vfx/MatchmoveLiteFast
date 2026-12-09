@@ -1,4 +1,4 @@
-## Unreleased (0.2.0) — Matchmove solving
+## 0.2.0 — Matchmove solving
 
 - Matchmove thresholds by default: COLMAP's photogrammetry settings (16° initial pair, 1.5° point filter) rejected typical dolly and handheld plates. Solves now start at 4° / 0.5° and retry at 1.5° / 0.3°, in Automatic and Guided modes.
 - Much faster matching: fast approximate matcher with all CPU threads, run in a separate process; if it stops unexpectedly the solve falls back to exact matching automatically. Exact matching remains available.
