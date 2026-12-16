@@ -36,3 +36,11 @@ Early preview: geometric COLMAP solver plus optional neural foreground masking. 
 [User guide](docs/USER-GUIDE.md) · [Release notes](https://github.com/javibravo-vfx/MatchmoveLiteFast/releases)
 
 Created by **Javi Bravo**.
+
+---
+
+<p align="center">If this helped you nail a track and you'd like to support the project, buy me a coffee! ☕</p>
+
+<p align="center">
+  <a href="https://ko-fi.com/R6R51FQ52H"><img src="assets/kofi-support.svg" width="212" alt="Support me on Ko-fi"></a>
+</p>
